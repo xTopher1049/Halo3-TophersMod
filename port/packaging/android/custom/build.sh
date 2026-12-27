@@ -38,7 +38,8 @@ printf 'package io.github.summers_aaron.halo3; final class Release { static fina
 # newer than the jar we compile against
 mkdir -p jstub/android; printf 'package android.os; public abstract class VibrationEffect { public static final int DEFAULT_AMPLITUDE = -1; public static VibrationEffect createOneShot(long ms, int amplitude) { return null; } }' > jstub/android/VibrationEffect.java
 printf 'package android.os; public abstract class Vibrator { public abstract boolean hasVibrator(); public abstract boolean hasAmplitudeControl(); public abstract void cancel(); public abstract void vibrate(VibrationEffect e, android.media.AudioAttributes a); }' > jstub/android/Vibrator.java
-javac -nowarn -source 8 -target 8 -bootclasspath /usr/share/java/com.android.android-23.jar -d cls "$here/src/Tuning.java" "$here/src/UsbPad.java" "$here/src/Shake.java" "$here/src/Meter.java" jstub/*.java jstub/android/*.java 2>&1 | grep -v -i "warning\|JAVA_" || true; ls cls/io/github/summers_aaron/halo3/{Tuning,UsbPad,Shake,Meter}.class >/dev/null
+mkdir -p jstub/view; printf 'package android.view; public class Choreographer { public static Choreographer getInstance() { return null; } public interface FrameCallback { void doFrame(long t); } public void postFrameCallback(FrameCallback c) {} public interface VsyncCallback { void onVsync(FrameData d); } public void postVsyncCallback(VsyncCallback c) {} public static class FrameTimeline { public long getExpectedPresentationTimeNanos() { return 0; } public long getDeadlineNanos() { return 0; } } public static class FrameData { public long getFrameTimeNanos() { return 0; } public FrameTimeline getPreferredFrameTimeline() { return null; } } }' > jstub/view/Choreographer.java
+javac -nowarn -source 8 -target 8 -bootclasspath /usr/share/java/com.android.android-23.jar -d cls "$here/src/Tuning.java" "$here/src/UsbPad.java" "$here/src/Shake.java" "$here/src/Meter.java" "$here/src/Sync.java" "$here/src/Zero.java" jstub/*.java jstub/android/*.java jstub/view/*.java 2>&1 | grep -v -i "warning\|JAVA_" || true; ls cls/io/github/summers_aaron/halo3/{Tuning,UsbPad,Shake,Meter,Sync,Zero}.class >/dev/null
 rm -rf cls/android; rm -f cls/io/github/summers_aaron/halo3/{GameIni,Updates,Release,'Release$Asset'}.class; dalvik-exchange --dex --min-sdk-version=26 --output=classes2.dex cls
 # launcher hooks
 apktool d -r -f -o s "$in" >/dev/null 2>&1
@@ -97,6 +98,14 @@ open(f,'w').write(s)
 f=d+'Halo3GameActivity.smali'; s=open(f).read()
 i=one(s,'    invoke-super {p0, p1}, Landroid/app/NativeActivity;->onCreate(')
 s=s[:i]+'    invoke-static {p0}, '+T+'start(Landroid/app/Activity;)V\n\n'+s[i:]
+# which of the screen's rates to ask for is ours to say (Sync.java)
+i=s.index('.method private requestHighRefreshRate()V'); j=s.index('.end method',i)
+s=s[:i]+'''.method private requestHighRefreshRate()V
+    .locals 1
+    iget v0, p0, Lio/github/summers_aaron/halo3/Halo3GameActivity;->targetFpsCap:I
+    invoke-static {p0, v0}, Lio/github/summers_aaron/halo3/Sync;->ask(Landroid/app/Activity;I)V
+    return-void
+'''+s[j:]
 assert 'onBackPressed' not in s
 s+='''
 .method public onBackPressed()V

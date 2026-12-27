@@ -51,6 +51,8 @@ public final class Tuning {
     static native boolean leaving();
     /** Whether Buy Me a Coffee was chosen in Settings since the last call. */
     static native boolean tip();
+    /** Whether Calibrate Zero Point was. */
+    static native boolean zero();
     private static File file(Context c) { return new File(c.getFilesDir(), "tuning.properties"); }
     // Kept as a percentage, 100 to 1000; steps between whole multiples come from earlier builds.
     private static int guns(Properties p) { return Math.max(100, Math.min(1000, (value(p, "guns", 500, 100, 1000) + 50) / 100 * 100)); }
@@ -158,7 +160,7 @@ public final class Tuning {
             aiming(gyro[0], value(p, "flipgyro", 0, 0, 3));
             int result = apply(file(a).getPath(), list, l, r, f, w, g, tap(p), value(p, "aim", 0, 0, 1), flash(p),
                     value(p, "sprint", 1, 0, 1), value(p, "distance", 5, 0, 10), value(p, "sights", 1, 0, 1), value(p, "recoil", 1, 0, 1));
-            if (result == 0 || result == 4) { watch(a); news(a); sounds(); motion(a); UsbPad.start(a); Shake.start(a); Meter.start(a); }
+            if (result == 0 || result == 4) { watch(a); news(a); sounds(); motion(a); UsbPad.start(a); Shake.start(a); Meter.start(a); Sync.start(a); }
             Log.i("Halo3Tuning", "left " + l + "% right " + r + "% fov " + f + " result " + result);
         } catch (Throwable t) { Log.e("Halo3Tuning", "Settings not applied; using the built-in defaults", t); }
     }
@@ -169,6 +171,7 @@ public final class Tuning {
             final SensorManager all = (SensorManager)a.getSystemService(Context.SENSOR_SERVICE);
             final Sensor gyroscope = all == null ? null : all.getDefaultSensor(Sensor.TYPE_GYROSCOPE), gravity = all == null ? null : all.getDefaultSensor(Sensor.TYPE_GRAVITY);
             if (gyroscope == null) { Log.i("Halo3Tuning", "No gyroscope: no gyro aiming"); return; }
+            Zero.load(a, gyroscope);
             HandlerThread t = new HandlerThread("Halo3Motion", android.os.Process.THREAD_PRIORITY_DISPLAY);
             t.start();
             final Handler there = new Handler(t.getLooper());
@@ -177,7 +180,9 @@ public final class Tuning {
                 @Override public void onSensorChanged(SensorEvent e) {
                     // The screen can turn upside down without the game being told.
                     if (--until < 0) { until = 50; rotation = a.getWindowManager().getDefaultDisplay().getRotation(); }
-                    tilt(e.sensor.getType() == Sensor.TYPE_GRAVITY, rotation, e.timestamp, e.values[0], e.values[1], e.values[2]);
+                    if (e.sensor.getType() == Sensor.TYPE_GRAVITY) { tilt(true, rotation, e.timestamp, e.values[0], e.values[1], e.values[2]); return; }
+                    float[] zero = Zero.off();
+                    tilt(false, rotation, e.timestamp, e.values[0] - zero[0], e.values[1] - zero[1], e.values[2] - zero[2]);
                 }
                 @Override public void onAccuracyChanged(Sensor s, int accuracy) {}
             };
@@ -281,7 +286,7 @@ public final class Tuning {
     }
     /** Shows a dialog that a controller can use too; the last of `buttons` starts out chosen. For the first `deaf` ms it leaves out presses:
      *  a USB controller comes back to Android just then, and the A that opened the dialog may look like a new one. */
-    private static void drive(final AlertDialog d, final String page, final int deaf, int... buttons) {
+    static void drive(final AlertDialog d, final String page, final int deaf, int... buttons) {
         final long since = SystemClock.uptimeMillis();
         d.setCanceledOnTouchOutside(false);
         // A and B, for controllers that Android does not translate. Only a press that began here counts.
@@ -447,6 +452,7 @@ public final class Tuning {
                 try {
                     while (!leaving()) {
                         if (tip()) a.runOnUiThread(new Runnable() { @Override public void run() { thank(a); } });
+                        if (zero()) a.runOnUiThread(new Runnable() { @Override public void run() { Zero.ask(a); } });
                         sleep(150);
                     }
                     sleep(600);

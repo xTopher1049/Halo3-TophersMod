@@ -31,6 +31,7 @@ Hold LT to bring up the sights, get close with the stick, then tilt the device t
 - **Aiming, Always or Off:** by default, moving the device does nothing until you hold LT. Always keeps it on all the time, in vehicles too. The stick works either way.
 - **Steady:** it slows down as scopes zoom in and ignores small hand shake.
 - **Your own feel:** Gyro Horizontal and Gyro Vertical are separate, up to 300%, and Invert Gyro flips either one or both.
+- **Calibrate Zero Point:** if your aim slowly drifts by itself, this finds out by how much and takes it out. Put the device down on a stable surface and it does the rest in a few seconds.
 
 The setting is Gyro Aiming, under Game Controls. With it off, the other gyro settings are hidden.
 
@@ -60,6 +61,7 @@ All three are under Display. They only change what you see, so players in one ga
 - **Eight difficulty levels** instead of five: Recruit, Easy, Casual, Normal, Heroic, Legendary, Mythic and Nightmare.
 - **They miss more:** the original bots hit almost every shot, even on Normal. Now each level is a real step, from about 1 in 20 shots at 25 m on Recruit to nearly all on Legendary. Nightmare still has the original aim.
 - **Normal is the default,** and the game remembers the level you choose.
+- **More than two teams:** put bots on any team the map and game type allow, up to eight.
 - **Different armor:** each bot wears one of 12 matching sets, instead of all looking the same.
 
 The setting is Bot Difficulty, under Bots in a custom game's options. You can also give each bot its own level. Only the host's choice counts. These are the multiplayer bots; the campaign's enemies are as before.
@@ -92,6 +94,19 @@ You can use either one or both. They also behave more like real lights:
 - **Daylight:** the Gun Spotlight barely shows in bright places and stands out in the dark.
 
 It is on by default. To go back to the original, set Flashlight to Original under Graphics. If you have changed any setting in an older version, yours may still be on Original.
+
+### Frame timing and VSync
+A steady 60 on the FPS counter can still stutter, if some frames stay on screen longer than others. The mod reworks how the game times its frames, so each one is shown for as long as the next.
+
+- **One clock:** the game keeps time with a simulated Xbox signal that knew nothing of your screen. Now the game, the drawing and the screen all go by the same beat.
+- **Less input delay:** each frame starts as late as it safely can, so it shows your latest input. 60 Hz screens gain the most.
+- **The right refresh rate:** it asks your screen for a rate that your FPS cap fits into evenly. On Android 13 and newer it also uses Android's exact frame times.
+
+VSync, under Display, has three settings:
+
+- **Auto:** in step with the screen while your device keeps up, and free when it can't. This is the default, and best with an FPS cap of 60.
+- **On:** always even. If your device can't keep up, it drops to the next steady rate, such as 60 or 40 on a 120 Hz screen.
+- **Off:** never waits for the screen. With an FPS cap, frames still come at an even pace.
 
 ### Graphics
 - **Field of view:** 60 to 120. The default is 85; the original is 70.

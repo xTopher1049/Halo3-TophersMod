@@ -13,7 +13,7 @@
 1: \first
  b \back
 .endm
-.globl start, bots_name, bots_next, bots_sway, bots_first
+.globl start, bots_name, bots_next, bots_sway, bots_first, bots_team, bots_keep, bots_rate, bots_gpu, bots_due, bots_ready
 start:
  hook 22, a_f945e4, sub sp, sp, #0x160
  hook 23, a_f95434, str x30, [sp, #-0x40]!
@@ -35,3 +35,37 @@ bots_sway: go 28, 1f
 bots_first: go 29, 1f
 1: mov w8, #1
  ret
+ // In place of `str w8, [x21, #0xc]` (0xf96a88), the team that box puts a bot on next, one of two: x21 the bot.
+bots_team: go 30, 1f
+1: str w8, [x21, #0xc]
+ ret
+ // In place of `ldur w22, [x23, #0x1c]` (0xf913d0), the team of its own that a bot plays for: x23 the bot, less 0x10.
+bots_keep: go 31, 1f
+1: ldur w22, [x23, #0x1c]
+ ret
+ // In place of a call of 0x10cb82c (0x10cb9e0): the frame rate limit, or with VSync the rate that keeps to the screen.
+bots_rate:
+ stp x29, x30, [sp, #-16]!
+ bl a_10cb82c
+ ldp x29, x30, [sp], #16
+ go 32, 1f
+1: ret
+ // In place of `str s0, [x27, #0xecc]` (0x1083010), the GPU's time for a frame.
+bots_gpu:
+ str s0, [x27, #0xecc]
+ go 33, 1f
+1: ret
+ // In place of `str xzr, [x19, #0x1720]` (0x1102d98), as a frame goes to the screen.
+bots_due:
+ str xzr, [x19, #0x1720]
+ go 34, 1f
+1: ret
+ // In place of `cmp w0, #0x3e7` (0xb0f0c4), a frame drawn and about to wait: w0 the frame rate limit, above 999 it does not.
+bots_ready:
+ stp x29, x30, [sp, #-16]!
+ bl 2f
+ ldp x29, x30, [sp], #16
+ cmp w0, #0x3e7
+ ret
+2: go 35, 1f
+1: ret

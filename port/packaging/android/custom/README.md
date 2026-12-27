@@ -8,7 +8,7 @@ What the mod adds is listed on the [main page](../../../../README.md).
 
 ## Settings
 
-In the game's settings, and in the launcher's Settings (all but Bot Difficulty):
+In the game's settings, and in the launcher's Settings (all but Bot Difficulty and Calibrate Zero Point):
 
 | Page | Setting | Choices | Default |
 |---|---|---|---|
@@ -20,6 +20,7 @@ In the game's settings, and in the launcher's Settings (all but Bot Difficulty):
 | Game Controls | Gyro Aiming | Off, Aiming, Always | Aiming |
 | Game Controls | Gyro Horizontal / Gyro Vertical | Off, 25 to 300%, by 25% | 100% |
 | Game Controls | Invert Gyro | Off, Vertical, Horizontal, Both | Off |
+| Game Controls | Calibrate Zero Point (in the game only) | Press A and follow the steps | |
 | Game Controls | Recoil | Off, On | On |
 | Game Controls | Vibration | Off, Device, Controller, Both | Both |
 | Game Controls | Device Strength | 25 to 100%, by 25% | 100% |
@@ -68,4 +69,6 @@ build, and publish a release whose tag is the app's version, such as `v0.13.5.2`
 - `src/UsbPad.java`: reads a USB controller in Xbox mode and makes it rumble
 - `src/Shake.java`: the device's own vibration
 - `src/Meter.java`: the FPS meter
+- `src/sync.h`, `src/Sync.java`: frame timing and VSync, and what tells the game when the screen refreshes
+- `src/Zero.java`: finds the gyroscope's zero point
 - `src/icon`: the app's icon, and `draw.py`, the drawing behind it (needs `cairosvg` and Pillow)

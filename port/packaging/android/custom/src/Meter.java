@@ -58,7 +58,7 @@ final class Meter {
                 graph.set(n);
                 int worst = 0;
                 for (int i = 0; i < n; i++) worst = Math.max(worst, times[i]);
-                String words = fps + "  worst " + Math.round(worst / 1000f) + " ms";
+                String words = fps + "  worst " + Math.round(worst / 1000f) + " ms" + lock();
                 if (!words.contentEquals(text.getText())) text.setText(words);
                 main.postDelayed(this, DRAW);
             } catch (RuntimeException e) { failed = true; Log.w(TAG, "The graph stopped working", e); hide(); }
@@ -76,6 +76,11 @@ final class Meter {
             @Override public void onActivityStopped(Activity b) {}
             @Override public void onActivitySaveInstanceState(Activity b, Bundle s) {}
         });
+    }
+    /** What VSync keeps to: the screen's rate, and how many of its refreshes a frame stays. */
+    private String lock() {
+        int every = Sync.every();
+return every == 0 ? "" : every < 0 ? "\nVSync free" : "\nVSync " + Math.round(activity.getWindowManager().getDefaultDisplay().getMode().getRefreshRate()) + "/" + every;
     }
     private void look() {
         int now = frames();

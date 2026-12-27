@@ -13,13 +13,13 @@ extern int ioctl(int,int,...); extern void *malloc(u64); extern void free(void*)
 struct pad { short left, right; float fp_scale, follow_fov; u32 magic; float crosshair, spare; void *const *volatile hooks; };
 typedef struct { int id, arg, enabled; char text[96], detail[128], hint[384]; } row_t;
 
-enum { LEFT, RIGHT, FOV, WEAPON, GUNS, TAP, AIM, FLASH, SPRINT, DISTANT, SIGHTS, RECOIL, MUSIC, VOICES, FEET, GYRO_X, GYRO_Y, RUMBLE, DEVICE, METER, GYRO_WHEN, FLIP_GYRO, VIBRATE, RETICLE, GROWTH, CENTER, ARMOR, LEVEL, COUNT };
+enum { LEFT, RIGHT, FOV, WEAPON, GUNS, TAP, AIM, FLASH, SPRINT, DISTANT, SIGHTS, RECOIL, MUSIC, VOICES, FEET, GYRO_X, GYRO_Y, RUMBLE, DEVICE, METER, GYRO_WHEN, FLIP_GYRO, VIBRATE, RETICLE, GROWTH, CENTER, ARMOR, LEVEL, COUNT, ZERO = COUNT }; /* ZERO is a row with nothing to set */
 enum { BY_DEVICE = 1, BY_CONTROLLER = 2 }; /* vibration; 0 off, 3 both */
 enum { WHILE_AIMING = 1, ALWAYS }; /* gyro aiming; 0 off */
 enum { FLIP_UP = 1, FLIP_SIDE = 2 }; /* inverted gyro: 0 off, 1 vertical, 2 horizontal, 3 both */
 #define TAP_TICKS 4 /* 133 ms from the first bullet to the second; the rifle's own rate is 3 ticks (a tick is 1/30 s) */
 enum { LOBBY = -2, CONTROLS = -1, DISPLAY = 0, GRAPHICS = 1, GAMEPLAY = 2, AUDIO = 3 }; /* the PC settings page a row is on; CONTROLS is Halo's own page, LOBBY the Bots menu of a custom game */
-static const struct { int page; const char *key, *label, *about; int low, high, step, fallback; } k_rows[COUNT] = {
+static const struct { int page; const char *key, *label, *about; int low, high, step, fallback; } k_rows[COUNT + 1] = {
     { CONTROLS, "left", "LEFT STICK DEAD ZONE", "How far the left stick moves before the game responds. Raise it if you drift. Press left or right to change it.", 0, 50, 1, 5 },
     { CONTROLS, "right", "RIGHT STICK DEAD ZONE", "How far the right stick moves before the game responds. Raise it if your aim drifts. Press left or right to change it.", 0, 50, 1, 5 },
     { GRAPHICS, "fov", "Field of View", "Wider shows more to the sides. 70 is standard. First person and vehicles only. Applies now.", 60, 120, 1, 85 },
@@ -48,15 +48,16 @@ static const struct { int page; const char *key, *label, *about; int low, high, 
     { DISPLAY, "center", "Centered Crosshair", "Puts the aiming reticle in the middle of the screen. Halo 3 has it lower. On foot only. Only what you see changes. Applies now.", 0, 1, 1, 0 },
     { GAMEPLAY, "armor", "Unlock All Armor", "Every armor piece can be chosen under Appearance, earned or not. Your progress and achievements stay as they are.", 0, 1, 1, 1 },
     { LOBBY, "botlevel", "Bot Difficulty", "", 0, 7, 1, 3 }, /* k_levels */
+    { CONTROLS, "", "CALIBRATE ZERO POINT", "Stops your aim from slowly drifting while the device is still. Press A, then follow the steps: the device has to lie on a stable surface for a few seconds." },
 };
-static int g_value[COUNT];
+static int g_value[COUNT + 1];
 static int g_levels[8] = { 100, 100, 100, 4, 4, 4, 4, 0 }; /* music, voices, footsteps, gyro aiming sideways and up, rumble, the device's vibration and the FPS meter, as they are to be at the start */
 static int g_aiming[2] = { WHILE_AIMING }; /* when gyro aiming works, and how it is flipped, at the start */
 static int g_vibrate = BY_DEVICE | BY_CONTROLLER; /* what vibrates, at the start */
 static int g_reticle_size = 100, g_growth = 1; /* percent, and whether it grows, at the start */
 static int g_center, g_armor = 1, g_level = 3; /* the centered crosshair, all armor and the bots' level, at the start */
 static char *g_base;
-static void *g_hooks[30]; /* what stands in for the game's own code */
+static void *g_hooks[36]; /* what stands in for the game's own code */
 static struct pad *g_pad;
 static char g_file[512], g_maps[32768];
 
@@ -2221,7 +2222,7 @@ __attribute__((visibility("hidden"))) void limit_fire(char *user, int time, u32 
     *(float *)(user + 0x1c) = 0.0f;
 }
 extern void hook_cap(void), hook_loop(void), hook_tab(void), hook_fire(void), hook_mix(void), hook_simple(void), hook_speed(void), hook_delay(void), hook_clear(void), hook_bob(void);
-extern void hook_settle(void), hook_pose(void), hook_reticle(void), hook_shot(void), hook_spread(void), hook_born(void), hook_unlock(void), hook_dress(void), hook_name(void), hook_next(void), hook_sway(void), hook_first(void); /* from more.s */
+extern void hook_settle(void), hook_pose(void), hook_reticle(void), hook_shot(void), hook_spread(void), hook_born(void), hook_unlock(void), hook_dress(void), hook_name(void), hook_next(void), hook_sway(void), hook_first(void), hook_team(void), hook_keep(void), hook_gpu(void), hook_due(void), hook_ready(void); /* from more.s */
 static int original_count(int category) { return ((int (*)(int))ORIG(0))(category); }
 static int hook_count(int category)
 {
@@ -2374,6 +2375,23 @@ __attribute__((visibility("hidden"))) int bot_next(struct bot *b)
     b->custom = 1;
     return k_levels[level].game;
 }
+/* The box for one player moves a bot on to the next team. The game goes back and forth between the first two; here it goes through
+ * all that the map has for the kind of game, as the lobby does for players. */
+static int teams_here(void)
+{
+    const void *const game = ((const void *(*)(void))(g_base + 0xa4efc0))();
+    const int map = ((int (*)(void))(g_base + 0xa4f090))();
+    const int most = game && map != -1 ? ((int (*)(const void *, int))(g_base + 0x8f7588))(game, map) : 2;
+    return !most ? 8 : most < 2 ? 2 : most > 8 ? 8 : most; /* none: the map is not known, and the lobby lets players choose from all */
+}
+__attribute__((visibility("hidden"))) void bot_team(struct bot *b) { b->team = b->team < 0 ? 0 : (b->team + 1) % teams_here(); }
+/* Another map or game may have fewer teams: the game would then move such a bot, and the lobby move it back, over and over. */
+__attribute__((visibility("hidden"))) int bot_keep(struct bot *b)
+{
+    const int count = teams_here();
+    if (b->team < 0 || b->team >= count) b->team = b->team < 0 ? 0 : b->team % count;
+    return b->team;
+}
 /* In a game a bot is known by its player's number, which the lobby gave it: "H3BOT", 1, and which one it is. */
 __attribute__((visibility("hidden"))) float bot_sway(const u8 *player, int difficulty, float sway)
 {
@@ -2466,11 +2484,11 @@ static int extend_hud(void)
 }
 
 /* ---- Halo's own Game Controls page: our rows after Controller Rumble ---- */
-enum { OURS = 14, ID_TITLE = 0x72100010, ID_HINT = 0x72100020, ID_VALUE = 0x72100100 };
-static const int k_ours[OURS] = { VIBRATE, DEVICE, RUMBLE, LEFT, RIGHT, TAP, AIM, SPRINT, SIGHTS, GYRO_WHEN, GYRO_X, GYRO_Y, FLIP_GYRO, RECOIL };
+enum { OURS = 15, ID_TITLE = 0x72100010, ID_HINT = 0x72100020, ID_VALUE = 0x72100100 };
+static const int k_ours[OURS] = { VIBRATE, DEVICE, RUMBLE, LEFT, RIGHT, TAP, AIM, SPRINT, SIGHTS, GYRO_WHEN, GYRO_X, GYRO_Y, FLIP_GYRO, ZERO, RECOIL };
 static int kind_of(int row) /* of value: a number, or one of these */
 {
-    return missing(row) ? 0x600 : row == VIBRATE ? 0x700 : row == FLIP_GYRO ? 0x500 : row == GYRO_WHEN ? 0x400 : row >= GYRO_X ? 0x300 : row == AIM ? 0x200 :
+    return row == ZERO ? 0x800 : missing(row) ? 0x600 : row == VIBRATE ? 0x700 : row == FLIP_GYRO ? 0x500 : row == GYRO_WHEN ? 0x400 : row >= GYRO_X ? 0x300 : row == AIM ? 0x200 :
         row == TAP || row == SPRINT || row == SIGHTS || row == RECOIL ? 0x100 : 0;
 }
 static int ours(int name) { return name >= ID_TITLE && name < ID_TITLE + OURS; }
@@ -2485,7 +2503,7 @@ static void *g_original[5];
  * The rest of gyro aiming, and how hard what vibrates does, are only there while they matter. The game asks for every row anew as it draws, so rows can come and go. */
 static int under(int row) /* the row that this one belongs to, or -1 */
 {
-    return row == GYRO_X || row == GYRO_Y || row == FLIP_GYRO ? GYRO_WHEN : row == DEVICE || row == RUMBLE ? VIBRATE : -1;
+    return row == GYRO_X || row == GYRO_Y || row == FLIP_GYRO || row == ZERO ? GYRO_WHEN : row == DEVICE || row == RUMBLE ? VIBRATE : -1;
 }
 static int hidden(int row)
 {
@@ -2542,6 +2560,7 @@ static int controls_text(void *screen, int id, unsigned short *out)
     else if (id >= ID_VALUE + 0x500 && id <= ID_VALUE + 0x503) { static const char *const flips[4] = { "OFF", "VERTICAL", "HORIZONTAL", "BOTH" }; text = flips[id & 3]; }
     else if (id == ID_VALUE + 0x600) text = "NOT FOUND";
     else if (id >= ID_VALUE + 0x700 && id <= ID_VALUE + 0x703) { static const char *const by[4] = { "OFF", "DEVICE", "CONTROLLER", "BOTH" }; text = by[id & 3]; }
+    else if (id == ID_VALUE + 0x800) text = "PRESS A";
     if (!text) return ((int (*)(void *, int, unsigned short *))g_original[3])(screen, id, out);
     int i = 0;
     if (ours(id) && under(k_ours[id - ID_TITLE]) != -1) for (; i < 4; i++) out[i] = ' '; /* set in, below the row it belongs to */
@@ -2549,12 +2568,14 @@ static int controls_text(void *screen, int id, unsigned short *out)
     out[i] = 0;
     return 1;
 }
+static volatile int g_zero; /* it was chosen: Zero.java does the rest */
+__attribute__((visibility("default"))) u8 Java_io_github_summers_1aaron_halo3_Tuning_zero(void **env, void *cls) { return __atomic_exchange_n(&g_zero, 0, __ATOMIC_ACQ_REL) != 0; }
 static int controls_chosen(void *screen, const void *message, int list, void *item, void *data)
 {
     int name = -1;
     if (list == ITEMS && data && (METHOD(data, 0x68, string_id_fn)(data, METHOD(item, 0x28, element_fn)(item), NAME, &name) & 1) &&
         ours(name)) {
-        step_row(k_ours[name - ID_TITLE], 1, 1);
+        if (k_ours[name - ID_TITLE] == ZERO) g_zero = 1; else step_row(k_ours[name - ID_TITLE], 1, 1);
         return 1;
     }
     return ((int (*)(void *, const void *, int, void *, void *))g_original[4])(screen, message, list, item, data);
@@ -2562,6 +2583,7 @@ static int controls_chosen(void *screen, const void *message, int list, void *it
 __attribute__((visibility("hidden"))) int tab_pressed(int name, int valid, int event)
 {
     if (!(valid & 1) || !ours(name)) return 0;
+    if (k_ours[name - ID_TITLE] == ZERO) return 1;
     step_row(k_ours[name - ID_TITLE], event == TAB_RIGHT ? 1 : -1, kind_of(k_ours[name - ID_TITLE]) && kind_of(k_ours[name - ID_TITLE]) != 0x300);
     return 1;
 }
@@ -2849,6 +2871,91 @@ __attribute__((visibility("default"))) u8 Java_io_github_summers_1aaron_halo3_Us
     return g_base && usb_says(buttons, triggers, left, right);
 }
 __attribute__((visibility("default"))) int Java_io_github_summers_1aaron_halo3_UsbPad_motors(void **env, void *cls) { return g_base ? usb_motors() : 0; }
+#include "sync.h"
+/* VSync is on or on Auto, and Java has told of the screen's beat (Sync.java). */
+static volatile int g_limit;
+static int sync_wanted(void)
+{
+    const int set = *(const volatile int *)(g_base + 0x45fd578);
+    g_sync.adapts = set < 0;
+    return *(const volatile int *)(g_base + 0x45ee0c4) && set;
+}
+static int sync_known(void) { return sync_wanted() && g_sync.period > 0; }
+static int sync_on(void) { return sync_known() && !sync_free(g_limit); }
+static int sync_limit(int limit) { g_limit = limit; return sync_on() ? sync_rate(limit) : limit; } /* for the frame rate limit, wherever the game asks for it */
+__attribute__((visibility("hidden"))) void sync_gpu(float ms) { g_sync.gpu = ms; }
+__attribute__((visibility("hidden"))) long sync_time(long shown, long late) /* a frame is handed over: when it is to be on the screen */
+{
+    if (!sync_on()) { g_sync.due = 0; return 0; }
+    long t[2] = { 0, 0 }; clock_gettime(1, t);
+    return sync_due(t[0] * 1000000000L + t[1], shown, g_limit, late);
+}
+/* The game's two clocks wait here, each by its own count of 50 million a second: the main loop's stands still while the game is away. */
+static void (*g_sleep)(long), (*g_blank)(long);
+static long clock_ns(void) { long t[2] = { 0, 0 }; clock_gettime(1, t); return t[0] * 1000000000L + t[1]; }
+static int sync_ours(void) { return *(const volatile int *)(g_base + 0x45ee0c4) && g_limit > 0; } /* once the settings are in */
+static long sync_ask(struct sync_clock *c, u64 count, long until, int loop)
+{
+    const int on = sync_on();
+    const long step = !on && !sync_ours() ? 0 : loop ? sync_each(g_limit, on) : sync_blanks(g_limit, on);
+    long at = 0;
+    ((int (*)(long *))(g_base + count))(&at);
+    return sync_until(c, until * 20, at * 20, clock_ns(), on, step, loop) / 20;
+}
+static void loop_until(long until) { g_sleep(sync_ask(&g_sync.loop, 0x117d710, until, 1)); }
+static void blank_until(long until) { g_blank(sync_ask(&g_sync.blank, 0x112c604, until, 0)); }
+/* A frame is drawn, and the game is about to wait for a blank: it waits for its turn here instead. */
+static volatile int g_waited;
+__attribute__((visibility("hidden"))) int sync_ready(int limit, long target) /* `limit`: 1000 or more, and the game does not wait */
+{
+    const int on = sync_on();
+    const long step = on || sync_ours() ? sync_each(g_limit, on) : 0;
+    if (!target || !step || !g_blank || limit > 999) { g_waited = 0; return limit; }
+    const long time = clock_ns(), to = sync_turn(time, step);
+    if (to > time && to < time + 100000000L) {
+        long at = 0;
+        ((int (*)(long *))(g_base + 0x112c604))(&at);
+        g_blank(at + (to - time) / 20);
+    }
+    g_waited = 1;
+    return 1000;
+}
+/* Next it would wait until there was a blank since the last frame: this is how many it wants. */
+static u32 (*g_wants)(void);
+static u32 worked(void)
+{
+    const u32 blanks = g_wants();
+    if (!g_waited) return blanks;
+    g_waited = 0;
+    /* The loop's next wait starts from here, half a frame on, so that it always has one to do: by its own count it may think it is late. */
+    long at = 0;
+    ((int (*)(long *))(g_base + 0x117d710))(&at);
+    if (*(const int *)(g_base + 0x1534ed0)) *(long *)(g_base + 0x1534ec8) = at + sync_each(g_limit, sync_on()) / 40;
+    *(volatile u32 *)(g_base + 0x2ee32fc) = *(volatile u32 *)(g_base + 0x2ee32f8) - 8; /* it has waited */
+    return blanks;
+}
+/* One of the pointers that the port's parts call each other through. */
+static int stand_in(u64 at, u64 usual, void *ours, void **was)
+{
+    void *volatile *const slot = (void *volatile *)(g_base + at);
+    if (*slot == ours) return 1;
+    const u64 page = (u64)slot & ~0x3fffull;
+    if ((char *)*slot != g_base + usual || mprotect((void *)page, 0x4000, 3)) return 0;
+    *was = (void *)*slot;
+    *slot = ours;
+    mprotect((void *)page, 0x4000, 1);
+    return 1;
+}
+__attribute__((visibility("default"))) int Java_io_github_summers_1aaron_halo3_Sync_follows(void **env, void *cls) { return g_base ? sync_wanted() : 0; }
+/* For the graph: refreshes a frame, -1 while Auto lets it run free, or 0: VSync is off. */
+__attribute__((visibility("default"))) int Java_io_github_summers_1aaron_halo3_Sync_every(void **env, void *cls) { return g_base && sync_known() ? sync_on() ? sync_every(g_limit) : -1 : 0; }
+__attribute__((visibility("default"))) void Java_io_github_summers_1aaron_halo3_Sync_beat(void **env, void *cls, long time, long period)
+{
+    if (period > 0) g_sync.base = time;
+    g_sync.period = period > 2000000 && period < 50000000 ? period : 0;
+}
+/* How long before it is seen Android has to have a frame, as it says from version 13 on. */
+__attribute__((visibility("default"))) void Java_io_github_summers_1aaron_halo3_Sync_lead(void **env, void *cls, long lead) { g_sync.lead = lead > 500000 && lead < 40000000 ? lead : 0; }
 /* Every frame the port shows goes through one pointer (0x127c680). The time between two is noted here, in microseconds. */
 enum { TIMES = 1024 };
 static volatile int g_times[TIMES];
@@ -2857,6 +2964,7 @@ static void (*g_show)(void *);
 static void show(void *front)
 {
     static double before;
+    if (sync_known()) { long t[2] = { 0, 0 }; clock_gettime(1, t); sync_frame(t[0] * 1000000000L + t[1], g_limit); }
     g_show(front);
     if (g_value[METER] != 2) { before = 0.0; g_timed = 0; return; }
     const double time = now(), took = (time - before) * 1e6;
@@ -2869,14 +2977,9 @@ static void show(void *front)
 }
 static int extend_show(void)
 {
-    void *volatile *const slot = (void *volatile *)(g_base + 0x127c680);
-    if (*slot == (void *)show) return 1;
-    const u64 page = (u64)slot & ~0x3fffull;
-    if ((char *)*slot != g_base + 0x10c7ce8 || mprotect((void *)page, 0x4000, 3)) return 0;
-    g_show = (void (*)(void *))*slot;
-    *slot = (void *)show;
-    mprotect((void *)page, 0x4000, 1);
-    return 1;
+    const int beat = stand_in(0x127aed8, 0x117d7b4, (void *)loop_until, (void **)&g_sleep) & stand_in(0x127dd98, 0x112c968, (void *)blank_until, (void **)&g_blank)
+        & stand_in(0x127dd90, 0x10cbba0, (void *)worked, (void **)&g_wants);
+    return stand_in(0x127c680, 0x10c7ce8, (void *)show, (void **)&g_show) & beat;
 }
 /* The last three seconds of them, or as many as fit, the newest first; how many, or -1 while the graph is off. */
 __attribute__((visibility("default"))) int Java_io_github_summers_1aaron_halo3_Meter_times(void ***env, void *cls, void *out)
@@ -2934,11 +3037,11 @@ int Java_io_github_summers_1aaron_halo3_Tuning_apply(void **env, void *cls, void
     g_hooks[0] = hook_count; g_hooks[1] = hook_read; g_hooks[2] = hook_change; g_hooks[3] = hook_loop; g_hooks[4] = hook_cap; g_hooks[5] = hook_tab; g_hooks[6] = hook_fire; g_hooks[7] = hook_mix; g_hooks[8] = hook_simple; g_hooks[9] = hook_speed; g_hooks[10] = hook_delay; g_hooks[11] = hook_clear; g_hooks[12] = hook_bob;
     g_hooks[13] = hook_settle; g_hooks[14] = hook_pose; g_hooks[15] = hook_reticle; g_hooks[16] = hook_shot; g_hooks[17] = hook_spread; g_hooks[18] = hook_born; g_hooks[19] = rumbled; g_hooks[20] = hook_unlock; g_hooks[21] = hook_dress;
     g_next = g_base + 0xf96a24;
-    g_hooks[22] = bots_text; g_hooks[23] = bots_setting; g_hooks[24] = bots_choice; g_hooks[25] = bots_set; g_hooks[26] = hook_name; g_hooks[27] = hook_next; g_hooks[28] = hook_sway; g_hooks[29] = hook_first;
+    g_hooks[22] = bots_text; g_hooks[23] = bots_setting; g_hooks[24] = bots_choice; g_hooks[25] = bots_set; g_hooks[26] = hook_name; g_hooks[27] = hook_next; g_hooks[28] = hook_sway; g_hooks[29] = hook_first; g_hooks[30] = hook_team; g_hooks[31] = hook_keep; g_hooks[32] = sync_limit; g_hooks[33] = hook_gpu; g_hooks[34] = hook_due; g_hooks[35] = hook_ready;
     __atomic_store_n(&g_pad->hooks, (void *const *)g_hooks, __ATOMIC_RELEASE);
     extend_input();
     if (!extend_hud()) __android_log_write(5, "Halo3Tuning", "No soft edges while aiming");
-    if (!extend_show()) __android_log_write(5, "Halo3Tuning", "No graph of frame times");
+    if (!extend_show()) __android_log_write(5, "Halo3Tuning", "No graph of frame times, or no VSync by the screen");
     if (!extend_exit()) __android_log_write(5, "Halo3Tuning", "No question before leaving");
     if (!extend_menus()) __android_log_write(5, "Halo3Tuning", "Menu rows not added");
     if (!extend_settings()) __android_log_write(5, "Halo3Tuning", "No last row in Settings");
