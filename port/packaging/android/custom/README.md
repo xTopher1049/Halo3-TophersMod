@@ -1,17 +1,18 @@
-# Halo3 - Topher's Mod: the Android build (0.13.5)
+# Halo 3 - Topher's Mod: the Android build (0.13.5)
 
 Patches the official v0.13.5 APK. The published source stops at v0.11.3, so these are changes to the finished app rather
 than to `source/`. They fit that one build only; `patch.py` checks and refuses any other. The result installs next to the
-official app, as "Halo3 - Topher's Mod" (`io.github.xtopher1049.halo3`).
+official app, as "Halo 3 - Topher's Mod" (`io.github.xtopher1049.halo3`).
 
 What the mod adds is listed on the [main page](../../../../README.md).
 
 ## Settings
 
-In the game's settings, and in the launcher's Settings (all but Bot Difficulty and Calibrate Zero Point):
+In the game's settings, and in the launcher's Settings (all but Button Layout, Bot Difficulty and Calibrate Zero Point):
 
 | Page | Setting | Choices | Default |
 |---|---|---|---|
+| Game Controls | Button Layout (in the game only) | The game's six, CUSTOM 1, CUSTOM 2 | The game's own |
 | Game Controls | Left / Right Stick Dead Zone | 0 to 50%, by 1% | 5% |
 | Game Controls | Improve AR Single Shot Delay | Off, On (133 ms) | On |
 | Game Controls | Aim Style | Halo 3, Halo CE | Halo 3 |
@@ -61,6 +62,8 @@ build, and publish a release whose tag is the app's version, such as `v0.13.5.2`
 
 - `patch.py`: applies the changes to the APK
 - `src/tuning.c`, `src/tables.h`: the settings and everything they do in the game
+- `src/buttons.h`: CUSTOM 1 and CUSTOM 2, their screen and the file they are kept in
+- `src/late.h`: frames that begin as late as they may, while the frame rate is below its cap
 - `src/stick.s`, `src/hooks.s`, `src/more.s`, `src/bots.s`, `src/cap.s`: the small pieces that connect the game to `tuning.c`. Where `tuning.c`
   is not loaded, they do what the game did before
 - `src/xma_decoder.c`, `src/xma_decoder.h`, `src/wmapro_tables.h`: the port's own audio decoder, copied from `port/sdk/audio` (LGPL 2.1 or
@@ -70,5 +73,6 @@ build, and publish a release whose tag is the app's version, such as `v0.13.5.2`
 - `src/Shake.java`: the device's own vibration
 - `src/Meter.java`: the FPS meter
 - `src/sync.h`, `src/Sync.java`: frame timing and VSync, and what tells the game when the screen refreshes
+- `src/News.java`: What's New
 - `src/Zero.java`: finds the gyroscope's zero point
 - `src/icon`: the app's icon, and `draw.py`, the drawing behind it (needs `cairosvg` and Pillow)

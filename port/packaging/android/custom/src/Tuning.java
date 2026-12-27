@@ -51,6 +51,8 @@ public final class Tuning {
     static native boolean leaving();
     /** Whether Buy Me a Coffee was chosen in Settings since the last call. */
     static native boolean tip();
+    /** Whether Y was pressed there, for what is new. */
+    static native boolean fresh();
     /** Whether Calibrate Zero Point was. */
     static native boolean zero();
     private static File file(Context c) { return new File(c.getFilesDir(), "tuning.properties"); }
@@ -160,7 +162,7 @@ public final class Tuning {
             aiming(gyro[0], value(p, "flipgyro", 0, 0, 3));
             int result = apply(file(a).getPath(), list, l, r, f, w, g, tap(p), value(p, "aim", 0, 0, 1), flash(p),
                     value(p, "sprint", 1, 0, 1), value(p, "distance", 5, 0, 10), value(p, "sights", 1, 0, 1), value(p, "recoil", 1, 0, 1));
-            if (result == 0 || result == 4) { watch(a); news(a); sounds(); motion(a); UsbPad.start(a); Shake.start(a); Meter.start(a); Sync.start(a); }
+            if (result == 0 || result == 4) { watch(a); News.start(a); news(a); sounds(); motion(a); UsbPad.start(a); Shake.start(a); Meter.start(a); Sync.start(a); }
             Log.i("Halo3Tuning", "left " + l + "% right " + r + "% fov " + f + " result " + result);
         } catch (Throwable t) { Log.e("Halo3Tuning", "Settings not applied; using the built-in defaults", t); }
     }
@@ -229,7 +231,7 @@ public final class Tuning {
                     if (r.apk == null || !Release.newer(tag, u.version, pre)) return;
                     if (tag.equals(app.getSharedPreferences("update", Context.MODE_PRIVATE).getString("skip", ""))) return;
                     final String page = page(u.endpoint(), tag);
-                    for (int there = 0; there < 5; there = menu() ? there + 1 : 0) sleep(250); // the main menu, settled
+                    for (int there = 0; there < 5; there = menu() && !News.waiting() ? there + 1 : 0) sleep(250); // the main menu, settled
                     a.runOnUiThread(new Runnable() {
                         @Override public void run() {
                             try { if (!a.isFinishing() && !a.isDestroyed()) ask(a, tag, page); }
@@ -248,7 +250,7 @@ public final class Tuning {
         return m.matches() && tag.matches("[\\w.-]+") ? "https://github.com/" + m.group(1) + "/releases/tag/" + tag : null;
     }
     private static void ask(final Activity a, final String tag, final String page) {
-        String about = "Halo3 - Topher's Mod " + tag + " is out. Updating closes the game and keeps your saves and settings.", more = "See what changed on GitHub";
+        String about = "Halo 3 - Topher's Mod " + tag + " is out. Updating closes the game and keeps your saves and settings.", more = "See what changed on GitHub";
         SpannableString text = new SpannableString(page == null ? about : about + "\n\n" + more);
         if (page != null) text.setSpan(new URLSpan(page), text.length() - more.length(), text.length(), 0);
         final AlertDialog d = new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert).setTitle("Update available")
@@ -284,6 +286,14 @@ public final class Tuning {
         try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page))); }
         catch (RuntimeException e) { Toast.makeText(a, page, Toast.LENGTH_LONG).show(); } // no browser
     }
+    /** Up and down move a text that is longer than the screen is high. False where it all fits. */
+    private static boolean scroll(AlertDialog d, int way, boolean pressed) {
+        View on = d.findViewById(android.R.id.message);
+        while (on != null && !(on instanceof ScrollView)) on = on.getParent() instanceof View ? (View)on.getParent() : null;
+        if (on == null || !on.canScrollVertically(1) && !on.canScrollVertically(-1)) return false;
+        if (pressed) ((ScrollView)on).smoothScrollBy(0, way * Math.max(1, on.getHeight() / 3));
+        return true;
+    }
     /** Shows a dialog that a controller can use too; the last of `buttons` starts out chosen. For the first `deaf` ms it leaves out presses:
      *  a USB controller comes back to Android just then, and the A that opened the dialog may look like a new one. */
     static void drive(final AlertDialog d, final String page, final int deaf, int... buttons) {
@@ -293,6 +303,7 @@ public final class Tuning {
         d.setOnKeyListener(new DialogInterface.OnKeyListener() {
             private int down;
             @Override public boolean onKey(DialogInterface dialog, int key, KeyEvent e) {
+                if (page == null && (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)) return scroll(d, key == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1, e.getAction() == KeyEvent.ACTION_DOWN);
                 if (key != KeyEvent.KEYCODE_BUTTON_A && key != KeyEvent.KEYCODE_BUTTON_B) return false;
                 if (e.getAction() == KeyEvent.ACTION_DOWN) { if (e.getRepeatCount() == 0 && SystemClock.uptimeMillis() - since >= deaf) down = key; return true; }
                 if (e.getAction() != KeyEvent.ACTION_UP || down != key || e.isCanceled()) return true;
@@ -452,6 +463,7 @@ public final class Tuning {
                 try {
                     while (!leaving()) {
                         if (tip()) a.runOnUiThread(new Runnable() { @Override public void run() { thank(a); } });
+                        if (fresh()) a.runOnUiThread(new Runnable() { @Override public void run() { News.show(a); } });
                         if (zero()) a.runOnUiThread(new Runnable() { @Override public void run() { Zero.ask(a); } });
                         sleep(150);
                     }

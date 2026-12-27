@@ -13,7 +13,7 @@
 1: \first
  b \back
 .endm
-.globl start, bots_name, bots_next, bots_sway, bots_first, bots_team, bots_keep, bots_rate, bots_gpu, bots_due, bots_ready
+.globl start, bots_name, bots_next, bots_sway, bots_first, bots_team, bots_keep, bots_rate, bots_gpu, bots_due, bots_ready, bots_felt, bots_help
 start:
  hook 22, a_f945e4, sub sp, sp, #0x160
  hook 23, a_f95434, str x30, [sp, #-0x40]!
@@ -69,3 +69,11 @@ bots_ready:
  ret
 2: go 35, 1f
 1: ret
+ // In place of `ldr d1, [x0, #0x80]` (0x940918), as a player's rumbles are added up: x0 the list of them, d1 what there is besides.
+bots_felt:
+ ldr d1, [x0, #0x80]
+ go 36, 1f
+1: ret
+ // In place of two calls of 0x88d798 (0x88e06c, where a shot goes, and 0x88ebfc, the stick and the reticle's color): how far aim assist reaches.
+bots_help: go 37, 1f
+1: b a_88d798

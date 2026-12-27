@@ -335,10 +335,12 @@ hook_next:
  adrp x16, g_next
  ldr x16, [x16, :lo12:g_next]
  br x16
- // How long the GPU had a frame: s0, in ms.
+ // How long the GPU had a frame: s0, in ms; x19 is what the drawing keeps about Vulkan.
 .globl hook_gpu
 .hidden hook_gpu
-hook_gpu: b sync_gpu
+hook_gpu:
+ mov x0, x19
+ b sync_gpu
  // A frame is about to be handed over by the backend x19: when it is to be shown goes where the caller keeps it, at sp + 0x38.
 .globl hook_due
 .hidden hook_due
@@ -397,4 +399,19 @@ hook_first:
  bl bot_first
  mov w8, w0
  ldp x29, x30, [sp], #16
+ ret
+ // As a player's rumbles are added up (bots_felt): x0 the list of them, d1 what there is besides, strong and weak. d2 and up and
+ // the registers up to x18 are not in use there, but for x8, x20, x24 and x25, which the caller goes on with.
+.globl hook_felt
+.hidden hook_felt
+hook_felt:
+ stp x29, x30, [sp, #-48]!
+ mov x29, sp
+ str x8, [sp, #16]
+ str d1, [sp, #24]
+ add x1, sp, #24
+ bl felt
+ ldr x8, [sp, #16]
+ ldr d1, [sp, #24]
+ ldp x29, x30, [sp], #48
  ret

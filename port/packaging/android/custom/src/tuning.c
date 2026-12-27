@@ -50,6 +50,7 @@ static const struct { int page; const char *key, *label, *about; int low, high, 
     { LOBBY, "botlevel", "Bot Difficulty", "", 0, 7, 1, 3 }, /* k_levels */
     { CONTROLS, "", "CALIBRATE ZERO POINT", "Stops your aim from slowly drifting while the device is still. Press A, then follow the steps: the device has to lie on a stable surface for a few seconds." },
 };
+#include "buttons.h"
 static int g_value[COUNT + 1];
 static int g_levels[8] = { 100, 100, 100, 4, 4, 4, 4, 0 }; /* music, voices, footsteps, gyro aiming sideways and up, rumble, the device's vibration and the FPS meter, as they are to be at the start */
 static int g_aiming[2] = { WHILE_AIMING }; /* when gyro aiming works, and how it is flipped, at the start */
@@ -57,7 +58,7 @@ static int g_vibrate = BY_DEVICE | BY_CONTROLLER; /* what vibrates, at the start
 static int g_reticle_size = 100, g_growth = 1; /* percent, and whether it grows, at the start */
 static int g_center, g_armor = 1, g_level = 3; /* the centered crosshair, all armor and the bots' level, at the start */
 static char *g_base;
-static void *g_hooks[36]; /* what stands in for the game's own code */
+static void *g_hooks[38]; /* what stands in for the game's own code */
 static struct pad *g_pad;
 static char g_file[512], g_maps[32768];
 
@@ -102,9 +103,49 @@ static void save(void)
     if (close(fd) == 0 && ok) rename(tmp, g_file);
 }
 
+/* The player's own button layouts are in a file of their own beside the settings, which the launcher writes anew. */
+static void own_file(char *out, u64 cap, const char *more) { out[0] = 0; put(out, cap, g_file); put(out, cap, ".buttons"); put(out, cap, more); }
+static void own_save(void)
+{
+    char text[160], name[540], tmp[540];
+    own_file(name, sizeof name, ""); own_file(tmp, sizeof tmp, ".new");
+    const int n = bt_write(text), fd = open(tmp, 01 | 0100 | 01000, 0600); /* O_WRONLY|O_CREAT|O_TRUNC */
+    if (fd < 0) return;
+    const int ok = write(fd, text, (u64)n) == n;
+    if (close(fd) == 0 && ok) rename(tmp, name);
+}
+static void find_odin(void)
+{
+    char model[96] = { 0 }; /* 92 at the most */
+    void *const libc = dlopen("libc.so", 2);
+    int (*const get)(const char *, char *) = libc ? (int (*)(const char *, char *))dlsym(libc, "__system_property_get") : 0;
+    if (!get) return;
+    get("ro.product.model", model);
+    for (const char *m = model; *m; m++) if (m[0] == 'O' && m[1] == 'd' && m[2] == 'i' && m[3] == 'n') g_bt.odin = 1;
+}
+static void own_load(void)
+{
+    char text[160], name[540];
+    own_file(name, sizeof name, "");
+    find_odin();
+    const int fd = open(name, 0); /* O_RDONLY */
+    if (fd < 0) return;
+    const long n = pread(fd, text, sizeof text, 0);
+    close(fd);
+    if (n > 0) bt_read(text, (int)n);
+}
+/* Whenever those settings may have changed: which rows there are, and what a layout made without them does. */
+static void own_suit(void)
+{
+    g_bt.sights = g_value[SIGHTS] != 0; g_bt.sprints = g_value[SPRINT] != 0;
+    for (int n = 0; n < BT_LAYOUTS; n++) bt_suit(n);
+    if (g_bt.changed) { g_bt.changed = 0; own_save(); }
+}
+
 /* ---- gun sounds: tag indices by name, read from the current map file ---- */
 static u8 g_reticles[0x10000 / 8]; /* the pictures of reticles, not of scopes */
 static u8 g_guns[0x10000 / 8], g_shot[0x10000 / 8], g_rifle[0x10000 / 8], g_spiker[0x10000 / 8]; /* gun sounds; those that are shots whatever their class; assault rifle weapons; the Spiker's sounds */
+static u8 g_felt[0x10000]; /* what a gun's shots feel like: 1 or 2 for the two sorts the game has most of, 4 for the rest */
 static u8 g_other[0x10000]; /* sounds that go with guns: */
 enum { FOLEY = 1, CRACK };
 static volatile int g_gun_count;
@@ -147,6 +188,12 @@ static int other_name(const char *s, const char *end)
     if (!starts(s, end, "sound\\weapons\\")) return 0;
     if (has(s, end, "eject") || has(s, end, "chain_spin")) return FOLEY;
     return has(s, end, "\\bullet_flyby") ? CRACK : 0;
+}
+/* The damage responses that shake the shooter's controller. */
+static int felt_name(const char *s, const char *end)
+{
+    if (!has(s, end, "\\trigger_")) return 0;
+    return has(s, end, "\\trigger_fullauto") ? 1 : has(s, end, "\\trigger_semiauto") ? 2 : has(s, end, "\\trigger_shotgun") || has(s, end, "\\trigger_sniper") || has(s, end, "\\trigger_launcher") || has(s, end, "\\trigger_rocket") ? 4 : 0;
 }
 static int is_rifle_name(const char *s, const char *end)
 {
@@ -195,6 +242,7 @@ static void scan_map(void)
     name[32] = 0;
     g_gun_count = 0;
     memset(g_other, 0, sizeof g_other);
+    memset(g_felt, 0, sizeof g_felt);
     memset(g_guns, 0, sizeof g_guns);
     memset(g_reticles, 0, sizeof g_reticles);
     memset(g_shot, 0, sizeof g_shot);
@@ -218,6 +266,7 @@ static void scan_map(void)
                     if (starts(names + at, e, "ui\\chud\\bitmaps\\hud_") && has(names + at, e, "reticles")) g_reticles[i >> 3] |= (u8)(1 << (i & 7));
                     if (has(names + at, e, "_person_fire")) g_shot[i >> 3] |= (u8)(1 << (i & 7));
                     g_other[i] = (u8)other_name(names + at, e);
+                    g_felt[i] = (u8)felt_name(names + at, e);
                     if (starts(names + at, e, "sound\\weapons\\spike_rifle\\")) g_spiker[i >> 3] |= (u8)(1 << (i & 7));
                     if (is_rifle_name(names + at, e)) g_rifle[i >> 3] |= (u8)(1 << (i & 7));
                 }
@@ -1624,7 +1673,7 @@ __attribute__((visibility("hidden"))) void bob(void *channel, const char *hands,
 #define SIGHTS_SPEED 0.5f
 #define SIGHTS_PISTOL 1.7f /* how much closer things look */
 #define SIGHTS_LONG 2.0f
-enum { DO_SWITCH_GRENADE = 1, DO_GRENADE = 7, DO_FIRE = 8, DO_ZOOM = 14, DPAD_LEFT = 4 };
+enum { DO_SWITCH_GRENADE = 1, DO_MELEE = 5, DO_GRENADE = 7, DO_FIRE = 8, DO_ZOOM = 14, DPAD_LEFT = 4 };
 static int pad_of(u32 player) /* 4: none */
 {
     const char *const *users = ((const char *const *(*)(void *))(g_base + 0x122f41c))(g_base + 0x128d220);
@@ -1742,6 +1791,82 @@ static int rumbled(u64 player, u32 strong, u32 weak)
     if ((int)player == g_first) { g_shakes = (strong & 0xffff) << 16 | (weak & 0xffff); put_time(&g_asked_shakes); }
     return ((int (*)(u64, u32, u32))(g_base + 0x116ac30))(player, strong, weak);
 }
+/* ---- a rumble of its own for each gun ----
+ * The game has six for all of its guns, 0.14 s each: those of fast ones run into each other, and the assault rifle, the SMG and the
+ * Battle Rifle feel the same. A shot's rumble is taken out of the game's list as it comes in (its kind to -1, which the game passes
+ * over) and played by the numbers here: how hard the strong motor and the weak one go, 0 to 1, and for how long. A device's one
+ * motor goes by the harder of the two. Turrets, vehicles, melee and hits stay the game's. (bots_felt, bots.s) */
+#define RUMBLES 0x129d918 /* for each player on this device, by thread */
+static const struct { u8 kill, takes; float strong, weak, time; } k_felt[] = { /* `takes`: of g_felt, what its shots have in the game */
+    { 5, 2, 0.50f, 0.85f, 0.080f },  /* Magnum */
+    { 6, 2, 0.15f, 0.55f, 0.060f },  /* plasma pistol */
+    { 7, 1, 0.05f, 0.50f, 0.040f },  /* needler */
+    { 8, 2, 0.80f, 0.90f, 0.120f },  /* mauler */
+    { 9, 1, 0.15f, 0.60f, 0.040f },  /* SMG */
+    { 10, 1, 0.10f, 0.65f, 0.060f }, /* plasma rifle */
+    { 11, 1, 0.45f, 0.90f, 0.050f }, /* Battle Rifle: three of them */
+    { 12, 3, 0.30f, 0.75f, 0.060f }, /* carbine */
+    { 13, 6, 0.95f, 1.00f, 0.190f }, /* shotgun */
+    { 14, 6, 1.00f, 0.95f, 0.230f }, /* sniper rifle */
+    { 15, 6, 0.35f, 0.95f, 0.170f }, /* beam rifle */
+    { 16, 1, 0.45f, 0.75f, 0.060f }, /* assault rifle */
+    { 17, 1, 0.60f, 0.60f, 0.065f }, /* spiker */
+    { 18, 6, 0.90f, 0.70f, 0.170f }, /* fuel rod gun */
+    { 20, 4, 1.00f, 1.00f, 0.300f }, /* rocket launcher */
+    { 22, 6, 0.85f, 0.75f, 0.130f }, /* brute shot */
+};
+struct felt { int tag, kind; float scale; }; /* one of eight: which response, which of its two versions, how strong */
+/* The gun that this player has just fired: of two, the one that was the last to. None that has such a shot: -1. */
+static int felt_now(int player, int takes)
+{
+    const char *const *globals = ((const char *const *(*)(void *))(g_base + 0x122f41c))(g_base + 0x12d5f90);
+    const char *headers = *globals ? *(const char *const *)(*globals + 0x48) : 0;
+    const int unit = g_own[player][0];
+    if (!headers || unit == -1 || !*(const u32 *)(headers + (u64)(unit & 0xffff) * 16 + 12)) return -1;
+    const char *u = object_memory(headers, unit);
+    int found = -1, last = 0;
+    for (int hand = 0; hand < 2 && *(const short *)(u + 0x246) == -1; hand++) {
+        const int slot = *(const signed char *)(u + 0x25a + hand), weapon = slot >= 0 && slot < 4 ? *(const int *)(u + 0x260 + slot * 4) : -1;
+        if (weapon == -1 || !*(const u32 *)(headers + (u64)(weapon & 0xffff) * 16 + 12)) continue;
+        const char *w = object_memory(headers, weapon);
+        const int kill = barrel_type(tag_get(*(const unsigned short *)w)), fired = *(const int *)(w + 0x268);
+        for (int i = 0; i < (int)(sizeof k_felt / sizeof *k_felt); i++)
+            if (k_felt[i].kill == kill && k_felt[i].takes & takes && (found < 0 || fired > last)) { found = i; last = fired; }
+    }
+    return found;
+}
+/* The game adds up a player's rumbles: `all` are the eight, with their ages at 0x60; what else there is goes in `out`, strong and weak. */
+__attribute__((visibility("hidden"))) void felt(char *all, float *out)
+{
+    static struct { int kind; float scale; } own[4][8]; /* kind: 1 and up, in k_felt */
+    const char *const *first = ((const char *const *(*)(void *))(g_base + 0x122f41c))(g_base + RUMBLES);
+    const long player = *first ? (all - *first) / 0x88 : -1;
+    if (player < 0 || player > 3) return;
+    struct felt *const each = (struct felt *)all;
+    const float *const age = (const float *)(all + 0x60);
+    float strong = 0.0f, weak = 0.0f;
+    int looked = 0;
+    for (int i = 0; i < 8; i++) {
+        if (each[i].tag == -1) { own[player][i].kind = 0; continue; }
+        if (each[i].kind != -1) { /* a new one, or one of the game's */
+            own[player][i].kind = 0;
+            if (!looked) { ensure_scanned(); looked = 1; }
+            const int takes = g_scan_state == 2 ? g_felt[each[i].tag & 0xffff] : 0, which = takes ? felt_now((int)player, takes) : -1;
+            if (which < 0) continue;
+            own[player][i].kind = which + 1; own[player][i].scale = each[i].scale;
+            each[i].kind = -1;
+        }
+        const int k = own[player][i].kind - 1;
+        if (k < 0) continue;
+        const float t = age[i] / k_felt[k].time;
+        if (!(t >= 0.0f && t < 1.0f)) { own[player][i].kind = 0; continue; }
+        /* The next shot may come before this one has faded: the harder of them counts, so that they stay apart. */
+        const float left = (t < 0.5f ? 1.0f : 1.4f - 0.8f * t) * own[player][i].scale;
+        if (left * k_felt[k].strong > strong) strong = left * k_felt[k].strong;
+        if (left * k_felt[k].weak > weak) weak = left * k_felt[k].weak;
+    }
+    out[0] += strong; out[1] += weak;
+}
 /* What the motors are to do now, strong | weak << 8, 0 to 255. Nothing once the game has not asked for a quarter of a second. */
 static int usb_motors(void)
 {
@@ -1851,9 +1976,164 @@ static void aim_by_gyro(char *user, int aiming, const char *tag, int level, doub
     look[0] = yaw < 0.0f ? yaw + full : yaw > full ? yaw - full : yaw;
     look[1] = clamp(pitch, -1.492256522f, 1.492256522f); /* a gun's own narrower limits come in at the next look, as with the stick */
 }
+/* Whether whoever is in this seat drives it or shoots with it: else they are a passenger with their own gun. */
+static int at_the_wheel(const char *u, int seat)
+{
+    const char *const *globals = ((const char *const *(*)(void *))(g_base + 0x122f41c))(g_base + 0x12d5f90);
+    const char *headers = *globals ? *(const char *const *)(*globals + 0x48) : 0;
+    const int parent = u ? *(const int *)(u + 0x10) : -1;
+    if (seat < 0 || parent == -1 || !headers || !*(const u32 *)(headers + (u64)(parent & 0xffff) * 16 + 12)) return 0;
+    const char *vehicle = tag_get(*(const unsigned short *)object_memory(headers, parent));
+    if (!vehicle || seat >= *(const int *)(vehicle + 0x2a0) || !*(const u32 *)(vehicle + 0x2a4)) return 0;
+    return (*(const u32 *)(tag_memory(*(const u32 *)(vehicle + 0x2a4)) + 0xe4 * seat) & 0xc) != 0;
+}
+/* The first player's own button layout. The game looks up every action's button in a table, for each controller; it is filled in anew
+ * with each frame, and what the game itself had there goes back when a layout of the game's own is chosen. An action without a button
+ * points at one that nobody can press: the fourth controller's, which is the nearest thing in reach that stays still. */
+/* A row with two buttons, or with one that the game's controller does not have (buttons.h), goes by a button that there is not: rear_update makes it up out of them.
+ * The game finds a controller's buttons by counting on from its first, 12 bytes each, and how long each was held in another list, 16 to a
+ * controller; so these are numbers past the 16 that fall, in both, on controllers that nobody has: from `first`, `room` of them. */
+static const struct { u8 first, room, on; } k_spare[3] = { { 48, 10, 2 }, { 22, 10, 2 }, { 23, 9, 3 } };
+static struct { int count; u8 row[11], key[BT_ROWS]; } g_spare; /* what each stands for; by which button, real or not, each row goes */
+static volatile u64 g_rear_now; /* the other buttons that the first player holds, a bit each */
+static struct { int on, pad; u8 base[28], set[28]; } g_table;
+static int same(const u8 *a, const u8 *b, int n) { while (n && *a == *b) { a++; b++; n--; } return !n; }
+static u8 *table_of(int pad) { return (u8 *)g_base + 0x12aa000 + 0x34 * pad + 8; }
+static void own_buttons(int pad, int wanted, int vehicle)
+{
+    static const u8 none[3] = { 64, 43, 22 };
+    if (g_table.on && (!wanted || pad != g_table.pad)) {
+        u8 *const was = table_of(g_table.pad);
+        if (same(was, g_table.set, 28)) memcpy(was, g_table.base, 28);
+        g_table.on = 0; g_spare.count = 0;
+    }
+    if (!wanted) return;
+    own_suit();
+    u8 *const table = table_of(pad);
+    if (!g_table.on || !same(table, g_table.set, 28)) memcpy(g_table.base, table, 28); /* the game has just set it */
+    g_table.on = 1; g_table.pad = pad;
+    int count = 0;
+    const int room = *(const u8 *)(g_base + 0x14a1372 + k_spare[pad].on) == 1 ? 0 : k_spare[pad].room; /* someone has that controller after all */
+    for (int i = vehicle ? BT_FOOT : 0; i < (vehicle ? BT_ROWS : BT_FOOT); i++) {
+        const int first = g_bt.map[g_bt.layout - 1][i], two = g_bt.more[g_bt.layout - 1][i] != B_NONE;
+        g_spare.key[i] = (u8)(first < B_NONE ? first : B_NONE);
+        /* aiming and sprinting are looked up here, not by the game */
+        if (!(two || first > B_REAR) || !bt_there(i) || i == ON_SPRINT || i == ON_AIM || count >= room) continue;
+        g_spare.row[count] = (u8)i; g_spare.key[i] = (u8)(k_spare[pad].first + count++);
+    }
+    g_spare.count = count;
+    bt_table(g_table.base, g_spare.key, vehicle, none[pad], g_table.set);
+    memcpy(table, g_table.set, 28);
+}
+static int is_down(const u8 *input, int button) { return button < B_NONE ? input[12 * button + 2] != 0 : button > B_REAR && g_rear_now >> (button - B_REAR) & 1; }
+static int row_down(const u8 *input, int row) /* either of its buttons */
+{
+    if (!g_bt.layout || !bt_there(row)) return 0;
+    return is_down(input, g_bt.map[g_bt.layout - 1][row]) || is_down(input, g_bt.more[g_bt.layout - 1][row]);
+}
+static int key_held(const u8 *input, int key) { return (key < 16 || (g_spare.count && key >= k_spare[g_table.pad].first && key < k_spare[g_table.pad].first + g_spare.count)) && input[12 * key + 2]; }
+/* Whoever holds which of them, by Android's events: the port knows only the buttons of the game's own controller. */
+static struct { volatile int device, used; volatile u64 held, tapped; } g_rears[4];
+static int (*g_source)(const void *);
+static int (*g_scan_code)(const void *), (*g_key_flags)(const void *);
+static void rear_key(const void *event)
+{
+    int (*const code)(const void *) = (void *)(g_base + 0x1235670), (*const device)(const void *) = (void *)(g_base + 0x1235680), (*const action)(const void *) = (void *)(g_base + 0x1235690);
+    if (g_key_flags && g_key_flags(event) & 0x400) return; /* Android's stand-in for one that nobody took */
+    const int which = bt_rear_of(code(event), g_scan_code ? g_scan_code(event) : 0), from = device(event), what = action(event);
+    if (!which || what > 1) return;
+    int at = -1;
+    for (int i = 0; i < 4 && at < 0; i++) if (g_rears[i].used && g_rears[i].device == from) at = i;
+    for (int i = 0; i < 4 && at < 0; i++) if (!g_rears[i].used) at = i;
+    if (at < 0) at = 3;
+    g_rears[at].device = from; g_rears[at].used = 1;
+    if (what) __atomic_and_fetch(&g_rears[at].held, ~(1ull << which), __ATOMIC_SEQ_CST);
+    else { __atomic_or_fetch(&g_rears[at].tapped, 1ull << which, __ATOMIC_SEQ_CST); __atomic_or_fetch(&g_rears[at].held, 1ull << which, __ATOMIC_SEQ_CST); }
+}
+static int rear_source(const void *event)
+{
+    if (((int (*)(const void *))(g_base + 0x1235650))(event) == 1) rear_key(event);
+    return g_source(event);
+}
+static volatile u64 g_rear_any; /* and anyone's, for the page of buttons */
+static void (*g_buttons)(void);
+static void rear_update(void)
+{
+    static struct { int frames; float time; u8 slow; } been[11];
+    static int used; static double last;
+    const char *const pads = g_base + 0x45ed7d8;
+    u64 mine = 0, any = 0;
+    for (int i = 0; i < 4; i++) if (g_rears[i].used) {
+        const u64 is = __atomic_exchange_n(&g_rears[i].tapped, 0, __ATOMIC_SEQ_CST) | g_rears[i].held; /* a short tap counts for a frame */
+        int whose = -1;
+        for (int p = 0; p < 4; p++) if (*(const int *)(pads + 0x38 * p) && *(const int *)(pads + 0x38 * p + 4) == g_rears[i].device) whose = p;
+        any |= is;
+        if (whose < 0 || whose == g_first) mine |= is; /* they may be a device of their own */
+    }
+    g_rear_now = mine; g_rear_any = any;
+    const double time = now();
+    const float since = time - last > 0.1 ? 100.0f : (float)(time - last) * 1000.0f;
+    last = time;
+    const int pad = g_table.pad, count = g_table.on ? g_spare.count : 0;
+    if (!count && !used) return;
+    char *const input = g_base + 0x12aa0d0 + 0x100 * pad;
+    const int first = k_spare[pad].first, most = count > used ? count : used, advanced = *(const u8 *)(g_base + 0x12a9fe0);
+    for (int i = 0; i < most; i++) {
+        char *const b = input + 12 * (first + i);
+        if (i >= used) { b[3] = 0; b[8] = b[9] = -1; been[i].frames = 0; been[i].time = 0.0f; been[i].slow = 0; }
+        int frames = 0, held = 0; float force = 0.0f;
+        const int two[2] = { i < count ? g_bt.map[g_bt.layout - 1][g_spare.row[i]] : B_NONE, i < count ? g_bt.more[g_bt.layout - 1][g_spare.row[i]] : B_NONE };
+        if (i < count && ((two[0] > B_REAR && is_down(0, two[0])) || (two[1] > B_REAR && is_down(0, two[1])))) { been[i].time += since; frames = been[i].frames = been[i].frames < 255 ? been[i].frames + 1 : 255; held = (int)been[i].time; force = 1.0f; }
+        else { been[i].frames = 0; been[i].time = 0.0f; }
+        for (int k = 0; k < 2; k++) if (two[k] < B_NONE) {
+            const char *const r = input + 12 * two[k];
+            if (!r[2] || r[3] & 1) continue; /* one that the game passes over until it is let go */
+            if ((u8)r[2] > frames) frames = (u8)r[2];
+            if (*(const unsigned short *)r > held) held = *(const unsigned short *)r;
+            if (*(const float *)(r + 4) > force) force = *(const float *)(r + 4);
+        }
+        been[i].slow = (u8)(frames <= 1 ? frames : advanced && been[i].slow < 255 ? been[i].slow + 1 : been[i].slow);
+        *(unsigned short *)b = (unsigned short)(held < 65535 ? held : 65535);
+        b[2] = (char)frames;
+        *(float *)(b + 4) = force;
+        if (!frames) { b[3] = (char)(b[3] & ~1); b[9] = -1; }
+        *(u8 *)(g_base + 0x14a12f0 + 16 * pad + first + i) = been[i].slow;
+    }
+    used = count;
+}
+/* Leaving a campaign level fades to black for 1.9 s, and the menus come out of it for 2 s: both take 0.2 s. The same fade goes with the
+ * countdown in a lobby and with the start of a game, and stays as slow as it is there. */
+static void quick_fade(void)
+{
+    static double before;
+    char *const windows = g_base + 0x14c0a80;
+    float *const black = (float *)(windows + 0x1f0);
+    const double time = now(), past = time - before;
+    before = time;
+    if (past <= 0.0) return;
+    const float by = past < 0.1 ? (float)past * (1.0f / 0.2f - 0.5f) : 0.45f;
+    if (windows[0x1f4]) {
+        if (windows[0x1f5] && *black < 1.0f) *black = *black + by < 1.0f ? *black + by : 1.0f;
+    } else if (*black > 0.0f) {
+        const char *const *const game = ((const char *const *(*)(void *))(g_base + 0x122f41c))(g_base + 0x128d2b0);
+        if (*game && *(const int *)(*game + 0x10) == 3) *black = *black - by > 0.0f ? *black - by : 0.0f; /* 3: the menus */
+    }
+}
+static void buttons_update(void) { g_buttons(); rear_update(); quick_fade(); }
+/* Crouching on a button of its own also works on the run, where the game only takes it at a slow walk. */
+static void own_crouch(char *user, int own, const u8 *input)
+{
+    static int down, crouched;
+    const u8 *const map = g_bt.map[g_bt.layout > 1], *const more = g_bt.more[g_bt.layout > 1];
+    int now_down = 0;
+    if (own && g_bt.sprints) for (int k = 0; k < 2; k++) { const int b = k ? more[ON_CROUCH] : map[ON_CROUCH]; now_down |= !bt_has(map, more, ON_SPRINT, b) && is_down(input, b); }
+    const float ahead = *(const float *)(user + 0x14), aside = *(const float *)(user + 0x18);
+    if (now_down && !down && !crouched && !user[0xc0] && ahead * ahead + aside * aside >= 0.25f) user[0xc0] = 1;
+    down = now_down; crouched = user[0xc0];
+}
 static void sights(char *user, u32 player, int unit, const char *u, int seat, int weapon, const char *tag, int kill)
 {
-    static struct { int moved, was, level, mine, out, unit; int deep, clicked; double seen; float set[2], own[2]; } state[4];
+    static struct { int moved, was, had, hit, level, mine, out, unit; int deep, clicked; double seen; float set[2], own[2]; } state[4];
     static int gradual[4]; /* pads whose trigger has been seen part of the way */
     const int pad = pad_of(player), foot = u && seat == -1 && *(const int *)(u + 0x10) == -1 && u[0x4c2] && (u8)u[0x4c2] != 2;
     const int use = g_value[SIGHTS] && foot && *(const signed char *)(u + 0x25b) == -1; /* a second gun already in hand keeps its trigger */
@@ -1867,14 +2147,23 @@ static void sights(char *user, u32 player, int unit, const char *u, int seat, in
     float *const look = (float *)(g_base + 0x12aa000 + 0x34 * pad); /* how fast it turns, sideways and up; then the buttons */
     u8 *const button = (u8 *)(look + 2);
     const u8 *const input = (const u8 *)g_base + 0x12aa0d0 + 0x100 * pad;
-    if (use && button[DO_SWITCH_GRENADE] < 16) {
-        if (button[DO_SWITCH_GRENADE] != DPAD_LEFT) { state[player].was = button[DO_SWITCH_GRENADE]; button[DO_SWITCH_GRENADE] = DPAD_LEFT; state[player].moved = 1; }
+    const int own = !player && g_bt.layout && pad < 3; /* the player's own buttons */
+    if (!player && !own) own_buttons(pad, 0, 0);
+    if (use && !own && button[DO_SWITCH_GRENADE] < 16) {
+        if (button[DO_SWITCH_GRENADE] != DPAD_LEFT) { /* the game has just set them */
+            state[player].was = button[DO_SWITCH_GRENADE]; state[player].had = button[DO_GRENADE]; state[player].hit = button[DO_MELEE];
+            button[DO_SWITCH_GRENADE] = DPAD_LEFT; state[player].moved = 1;
+            if (button[DO_MELEE] == (button[DO_FIRE] ^ 1)) button[DO_MELEE] = (u8)state[player].had; /* Boxer has it on the trigger that aims: it goes where its grenades were */
+        }
         if (state[player].moved) button[DO_GRENADE] = (u8)state[player].was;
     } else if (state[player].moved) {
         if (button[DO_SWITCH_GRENADE] == DPAD_LEFT) button[DO_SWITCH_GRENADE] = (u8)state[player].was;
-        if (button[DO_GRENADE] == state[player].was) button[DO_GRENADE] = (u8)(button[DO_FIRE] ^ 1); /* the other trigger */
+        if (button[DO_GRENADE] == state[player].was) button[DO_GRENADE] = (u8)state[player].had;
+        if (state[player].hit != state[player].had && button[DO_MELEE] == state[player].had) button[DO_MELEE] = (u8)state[player].hit;
         state[player].moved = 0;
     }
+    if (own) own_buttons(pad, 1, at_the_wheel(u, seat));
+    if (!player) own_crouch(user, own && foot, input);
     if (state[player].unit != unit) { state[player].unit = unit; state[player].level = 0; state[player].mine = -1; state[player].out = 0; }
     if (use) {
         *(u32 *)(user + 4) &= ~(1u << 11 | 1u << 19 | 1u << 23); /* there is no left gun to fire */
@@ -1883,11 +2172,11 @@ static void sights(char *user, u32 player, int unit, const char *u, int seat, in
         /* what is in reach was just looked up (its kind at 0x2c, 1 or 9 for a gun; 1, 2, 4, 8: pick up, swap, the same for the left
          * hand). Without the last two there is no "hold to dual wield", nor the hint that teaches it. */
         if (*(const unsigned short *)(user + 0x2c) == 1 || *(const unsigned short *)(user + 0x2c) == 9) user[0x2e] &= 3;
-        const int trigger = (button[DO_FIRE] ^ 1) & 1, scopes = tag ? *(const short *)(tag + 0x33e) : 0;
-        const int far = pull_of(pad, trigger), clicked = button[DO_ZOOM] < 16 && input[12 * button[DO_ZOOM] + 2];
+        const int aims = own ? g_bt.map[g_bt.layout - 1][ON_AIM] : (button[DO_FIRE] ^ 1) & 1, also = own ? g_bt.more[g_bt.layout - 1][ON_AIM] : B_NONE, trigger = also < 2 ? also : aims, other = also < 2 ? aims : also, scopes = tag ? *(const short *)(tag + 0x33e) : 0;
+        const int rear = is_down(input, other), real = trigger < 2 && !rear, far = real ? pull_of(pad, trigger) : 0, clicked = key_held(input, button[DO_ZOOM]);
         if (far > 12 && far < 243) gradual[pad] = 1;
         /* not by whether the game calls it pulled: that takes a quarter of the way, and easing off a little ends it */
-        const float amount = gradual[pad] ? (float)far / 255.0f : input[12 * trigger + 2] ? *(const float *)(input + 12 * trigger + 4) : 0.0f;
+        const float amount = rear ? 1.0f : !real ? is_down(input, trigger) : gradual[pad] ? (float)far / 255.0f : input[12 * trigger + 2] ? *(const float *)(input + 12 * trigger + 4) : 0.0f;
         const char *const *view = ((const char *const *(*)(void *))(g_base + 0x122f41c))(g_base + 0x128c9b0);
         const int free = *view && *(const int *)(*view + 0x644 + 12 * player) == 0 && weapon != -1 && tag &&
             (((int (*)(int))*(void **)(g_base + 0x1279c70))(unit) & 1); /* own eyes, and not reloading, throwing, hitting, swapping */
@@ -1895,7 +2184,7 @@ static void sights(char *user, u32 player, int unit, const char *u, int seat, in
         if (!level) state[player].out = state[player].deep = 0;
         if (level && clicked && !state[player].clicked) state[player].deep ^= 1;
         state[player].clicked = clicked;
-        if (level == 2 && !gradual[pad]) level = 1 + state[player].deep; /* on or off: the click chooses */
+        if (level == 2 && !(real && gradual[pad])) level = 1 + state[player].deep; /* on or off: the click chooses */
         if (scopes > 0) {
             if (free && state[player].mine >= 0 && *zoom == -1 && !clicked) state[player].out = 1; /* shot out of the scope: pull again */
             const int want = !free || state[player].out ? -1 : level - 1;
@@ -1962,7 +2251,9 @@ static void sprint(char *user, u32 player, int unit, const char *u, int seat)
     else {
         const u32 pad = (u32)pad_of(player);
         const u8 *input = (const u8 *)g_base + 0x12aa0d0 + 0x100 * (pad & 3);
-        const int down = pad < 4 && input[0xcd] < 16 && input[12 * (u64)input[0xcd] + 2];
+        const u8 *const map = !player && g_bt.layout && pad < 3 ? g_bt.map[g_bt.layout - 1] : 0;
+        const u32 key = input[0xcd]; /* the button for crouching, or its own */
+        const int down = pad < 4 && (map ? row_down(input, ON_SPRINT) : key < 16 && input[12 * (u64)key + 2]);
         if (state[player].unit != unit) { state[player].unit = unit; state[player].down = 1; state[player].armed = state[player].on = 0; state[player].full = -10.0; }
         const float ahead = *(const float *)(user + 0x14), aside = *(const float *)(user + 0x18), off = aside < 0.0f ? -aside : aside;
         const u32 busy = 1u | 1u << 5 | 1u << 6 | 1u << 11 | 1u << 18 | 1u << 19 | 1u << 23 | 1u << 28; /* crouch, melee, the triggers, throw */
@@ -2019,15 +2310,25 @@ __attribute__((visibility("hidden"))) float sprint_scale(const char *u, float sp
  * have, and not by the setting or by this device's own trigger. */
 #define SIGHTS_SPREAD 0.7f /* also in more_cone, more.s */
 #define SIGHTS_RANGE 1.3f  /* also in more_range */
-static int in_sights(const char *weapon) /* its holder, on foot */
+static int unit_in_sights(int unit) /* on foot */
 {
-    const int unit = *(const int *)(weapon + 0x16c);
     const char *const *globals = ((const char *const *(*)(void *))(g_base + 0x122f41c))(g_base + 0x12d5f90);
     const char *headers = *globals ? *(const char *const *)(*globals + 0x48) : 0;
     if (unit == -1 || !headers || headers[(u64)(unit & 0xffff) * 16 + 3] != 0) return 0; /* 0: a character */
     const char *u = object_memory(headers, unit);
     const int player = *(const int *)(u + 0x17c);
     return player != -1 && *(const short *)(u + 0x246) == -1 && g_sprints[player & 15] == 2;
+}
+static int in_sights(const char *weapon) { return unit_in_sights(*(const int *)(weapon + 0x16c)); } /* its holder */
+/* Aim assist reaches as much further as the bullets do, and with it the red reticle, which shows where it does. `help` is what the
+ * game has worked out for the gun and its scope: at 2 and 3 how far it pulls shots and from where on less, at 5 and 6 the same for slowing the stick. */
+static int aim_help(int unit, u8 flags, short zoom, float *help)
+{
+    const int is = ((int (*)(int, u8, short, float *))(g_base + 0x88d798))(unit, flags, zoom, help); /* the two calls that matter go straight there: bots_help, bots.s */
+    if (!(is & 1) || !unit_in_sights(unit)) return is;
+    if (help[2] < 1000.0f) { help[2] *= SIGHTS_RANGE; help[3] *= SIGHTS_RANGE; } /* else it is a lock-on, which has no end */
+    help[5] *= SIGHTS_RANGE; help[6] *= SIGHTS_RANGE;
+    return is;
 }
 /* ---- the Magnum: up to 5 shots a second, less true the faster ----
  * A tick is 1/30 s. The next shot can come `recovery` and 2 ticks after the last, which was 14 and is now 6. What a shot adds is
@@ -2222,7 +2523,7 @@ __attribute__((visibility("hidden"))) void limit_fire(char *user, int time, u32 
     *(float *)(user + 0x1c) = 0.0f;
 }
 extern void hook_cap(void), hook_loop(void), hook_tab(void), hook_fire(void), hook_mix(void), hook_simple(void), hook_speed(void), hook_delay(void), hook_clear(void), hook_bob(void);
-extern void hook_settle(void), hook_pose(void), hook_reticle(void), hook_shot(void), hook_spread(void), hook_born(void), hook_unlock(void), hook_dress(void), hook_name(void), hook_next(void), hook_sway(void), hook_first(void), hook_team(void), hook_keep(void), hook_gpu(void), hook_due(void), hook_ready(void); /* from more.s */
+extern void hook_settle(void), hook_pose(void), hook_reticle(void), hook_shot(void), hook_spread(void), hook_born(void), hook_unlock(void), hook_dress(void), hook_name(void), hook_next(void), hook_sway(void), hook_first(void), hook_team(void), hook_keep(void), hook_gpu(void), hook_due(void), hook_ready(void), hook_felt(void); /* from more.s */
 static int original_count(int category) { return ((int (*)(int))ORIG(0))(category); }
 static int hook_count(int category)
 {
@@ -2533,12 +2834,14 @@ static int controls_string_id(void *data, int element, int column, int *out)
     }
     return ((string_id_fn)g_original[1])(data, extra > have ? element - have + 1 : element, column, out);
 }
+enum { ID_LAYOUT = 0x72120000, BUTTON_LAYOUT = 0x10122 }; /* CUSTOM 1 and CUSTOM 2, and then all else the Button Layout screen says; the row in Game Controls */
 static int sidebar_string_id(void *data, int element, int column, int *out)
 {
     if (element != -1 && column == VALUE) {
         void *base = *(void **)((char *)data + 0x10);
         int name = -1;
-        if ((METHOD(base, 0x68, string_id_fn)(base, element, NAME, &name) & 1) && ours(name)) {
+        if ((METHOD(base, 0x68, string_id_fn)(base, element, NAME, &name) & 1) && name == BUTTON_LAYOUT && g_bt.layout) { *out = ID_LAYOUT + g_bt.layout - 1; return 1; }
+        if (ours(name)) {
             *out = ID_VALUE + (missing(k_ours[name - ID_TITLE]) ? 0 : g_value[k_ours[name - ID_TITLE]]) + kind_of(k_ours[name - ID_TITLE]);
             return 1;
         }
@@ -2550,6 +2853,8 @@ static int controls_text(void *screen, int id, unsigned short *out)
     char value[12] = { 0 };
     const char *text = 0;
     if (ours(id)) text = k_rows[k_ours[id - ID_TITLE]].label;
+    else if (id == ID_LAYOUT || id == ID_LAYOUT + 1) text = id & 1 ? "CUSTOM 2" : "CUSTOM 1";
+    else if (g_bt.layout && (id == 0x25b9 || id == 0x25ba || id == 0x25bd || id == 0x25be || id == 0x25bc || id == 0x25c0)) text = g_bt.layout == 2 ? "Custom 2. This is your own button layout." : "Custom 1. This is your own button layout.";
     else if (id >= ID_HINT && id < ID_HINT + OURS) text = k_rows[k_ours[id - ID_HINT]].about;
     else if (id >= ID_VALUE && id <= ID_VALUE + 50) { put_int(value, sizeof value, id - ID_VALUE); put(value, sizeof value, "%"); text = value; }
     else if (id == ID_VALUE + 0x100 || id == ID_VALUE + 0x101) text = id & 1 ? "ON" : "OFF";
@@ -2708,11 +3013,264 @@ static int extend_settings(void)
     return 1;
 }
 __attribute__((visibility("default"))) u8 Java_io_github_summers_1aaron_halo3_Tuning_tip(void **env, void *cls) { return __atomic_exchange_n(&g_tip, 0, __ATOMIC_ACQ_REL) != 0; }
+typedef int (*message_fn)(void *screen, const char *message);
+static int stand_in(u64 at, u64 usual, void *ours, void **was);
+/* ---- LB and RB go from tab to tab, and Y in Settings shows what is new ----
+ * The Start menu's tabs, in the main menu and in every kind of game, get their input through one function. The game goes to the tab
+ * beside it when left or right is pressed: a press of LB or RB becomes that, only where it would do so. */
+enum { SETTINGS_TAB = 0x1252800, LB_BUTTON = 5, RB_BUTTON = 4, Y_BUTTON = 3 };
+static message_fn g_tab_input;
+static int (*g_key_text)(void *, int, unsigned short *);
+static volatile int g_news;
+static char *screen_of(void *widget) { return ((char *(*)(void *))(g_base + 0x9c8e74))(widget); }
+static int is_settings(const char *screen) { return screen && *(const char *const *)screen == g_base + SETTINGS_TAB; }
+static int tab_input(void *screen, const char *message)
+{
+    int *const type = (int *)(message + 0x20), *const key = (int *)(message + 0x24);
+    if (*type == 13 && (*key == LB_BUTTON || *key == RB_BUTTON)) {
+        const char *const menu = screen_of(screen);
+        if (menu && menu != screen && *(const int *)(menu + 0x1c30) == 1 && menu[0x1c84] & 1) { /* on one of the tabs, not on a page further in */
+            const int left = *key == LB_BUTTON;
+            *type = left ? 2 : 4; *key = left ? 10 : 11;
+        }
+    } else if (*type == 13 && *key == Y_BUTTON && is_settings(screen)) { g_news = 1; return 1; }
+    return g_tab_input(screen, message);
+}
+static int key_text(void *keys, int id, unsigned short *out) /* the bottom line: "A Select   B Back" */
+{
+    const int is = g_key_text(keys, id, out);
+    if (!(is & 1) || !is_settings(screen_of(keys))) return is;
+    int n = 0;
+    while (n < 200 && out[n]) n++;
+    if (!n || n >= 200) return is;
+    n = bt_put(out, n, "   "); out[n++] = k_bt_sign[B_Y]; bt_put(out, n, " What's New");
+    return is;
+}
+static int extend_tabs(void)
+{
+    static const u32 tabs[6] = { 0x124f420, 0x12514c0, 0x1251660, 0x1251800, 0x12519a0, SETTINGS_TAB };
+    void *was = 0;
+    int all = stand_in(0x124bf98, 0x9be278, (void *)key_text, (void **)&g_key_text);
+    g_tab_input = (message_fn)(g_base + 0xa90c18);
+    for (int i = 0; i < 6; i++) all &= stand_in(tabs[i] + 0x158, 0xa90c18, (void *)tab_input, &was);
+    return all;
+}
+__attribute__((visibility("default"))) u8 Java_io_github_summers_1aaron_halo3_Tuning_fresh(void **env, void *cls) { return __atomic_exchange_n(&g_news, 0, __ATOMIC_ACQ_REL) != 0; }
+/* ---- the Button Layout screen ----
+ * After the game's six layouts come CUSTOM 1 and CUSTOM 2, which the list gets through a copy of its data's method table. A on one of
+ * them opens its page of buttons (buttons.h): this same screen, with the picture, its words and the list put away and words of our
+ * own in their place, so there is nothing to go wrong in coming and going. Words are asked for anew with every frame. */
+enum { BUTTON = 13, TEXT = 0, BITMAP = 1, GROUP = 3, KEYS = 4, SPOTS = 13, PRESETS_NAME = 0x10a, WORDS = 0x4c, WORDS_ID = 0x40, WORDS_AT = 0x1c, TITLE = 0x10004, ID_WORD = ID_LAYOUT + 0x100 };
+static void *g_layout_menus[4];
+static void *g_layout_data[48], **g_layout_was;
+static struct { const char *screen, *group; int added, hid; float right, down, beside[SPOTS]; } g_layout;
+typedef int (*integer_fn)(void *, int, int, int *);
+typedef int (*after_fn)(void *, int);
+typedef char *(*core_fn)(void *);
+static int layout_count(void *data) { return ((element_fn)g_layout_was[27])(data) + BT_LAYOUTS; }
+static int g_layout_same = -1; /* the game's own layout that the player has, while a press of A on one of theirs goes through its code, which stores the one in view */
+static int layout_integer(void *data, int element, int column, int *out)
+{
+    if (g_layout_same >= 0 && element >= BT_PRESETS && column == PRESETS_NAME) { *out = g_layout_same; return 1; }
+    if (element >= BT_PRESETS && element < BT_PRESETS + BT_LAYOUTS && column == PRESETS_NAME) { *out = element; return 1; }
+    return ((integer_fn)g_layout_was[11])(data, element, column, out);
+}
+static int layout_string_id(void *data, int element, int column, int *out)
+{
+    if (element < BT_PRESETS || element >= BT_PRESETS + BT_LAYOUTS) return ((string_id_fn)g_layout_was[13])(data, element, column, out);
+    if (column == DISPLAY_GROUP) return ((string_id_fn)g_layout_was[13])(data, 0, column, out); /* the picture and words of the first */
+    *out = ID_LAYOUT + element - BT_PRESETS;
+    return 1;
+}
+static char *next_widget(void *link) { return ((char *(*)(void *))(g_base + 0x9c7b10))(link); }
+#define EACH(w, parent) for (char *w = next_widget((parent) + 0x28); w; w = next_widget(w + 0x40))
+static char *data_of(char *screen, const char *list)
+{
+    const int count = *(const int *)(screen + 0x2e0);
+    for (int i = 0; list && i < count && i < 32; i++) {
+        char *data = *(char **)(screen + 0x1e0 + 8 * i);
+        if (*(const int *)(data + 8) == *(const int *)(list + 0x14c)) return data;
+    }
+    return 0;
+}
+static char *layout_list(char *screen) /* with our two in it */
+{
+    char *const list = list_of(screen, ITEMS), *const data = data_of(screen, list);
+    if (!data) return 0;
+    if (*(void ***)data != g_layout_data) {
+        void **const was = *(void ***)data;
+        if ((char *)was < g_base) return 0;
+        for (int i = 0; i < 29; i++) g_layout_data[i] = was[i];
+        g_layout_was = was;
+        g_layout_data[27] = (void *)layout_count; g_layout_data[11] = (void *)layout_integer; g_layout_data[13] = (void *)layout_string_id;
+        *(void ***)data = g_layout_data;
+    }
+    return list;
+}
+static int layout_seen(char *screen, const char *list) /* which is in view */
+{
+    char *const data = data_of(screen, list);
+    if (!data) return -1;
+    int at = METHOD(data, 0x30, element_fn)(data), value = -1;
+    for (int left = *(const int *)(list + 0x160); left > 0 && at != -1; left--) at = METHOD(data, 0x38, after_fn)(data, at);
+    return at != -1 && (METHOD(data, 0x58, integer_fn)(data, at, PRESETS_NAME, &value) & 1) ? value : -1;
+}
+static int layout_had(char *screen) /* the game's own that the player has */
+{
+    const int controller = ((int (*)(void *))(g_base + 0x9c9648))(screen);
+    const int preset = controller >= 0 && controller < 4 ? *(const int *)(g_base + 0x14a14e0 + 0x9f0 * controller + 0x1c) : 0;
+    return preset >= 0 && preset < BT_PRESETS ? preset : 0;
+}
+static void layout_preset(char *screen, u8 *table) { bt_preset(layout_had(screen), table); }
+/* Everything has its place twice: as made for a screen of 1152 by 640, and as it is on this one. */
+static void move_widget(char *w, float right, float down)
+{
+    char *const core = METHOD(w, 0x48, core_fn)(w);
+    float *const at = (float *)(core + 0x10), *const made = (float *)(core + 0x20); /* left, right, top, bottom */
+    const float wide = made[1] - made[0], scale = wide > 1.0f ? (at[1] - at[0]) / wide : 1.0f;
+    made[0] += right; made[1] += right; made[2] += down; made[3] += down;
+    at[0] += right * scale; at[1] += right * scale; at[2] += down * scale; at[3] += down * scale;
+}
+static void show_widget(char *w, int seen, int depth)
+{
+    *(u8 *)(w + 0xc) = (u8)seen;
+    if (depth < 4) EACH(child, w) show_widget(child, seen, depth + 1);
+}
+static const char *group_words(char *screen, int which) /* the words of the picture for one of the six */
+{
+    const int count = *(const int *)(screen + 0x19c);
+    const u32 at = *(const u32 *)(screen + 0x1a0);
+    if (!at || which + 1 >= count) return 0;
+    const char *group = tag_memory(at) + 0x6c * (which + 1);
+    return *(const int *)(group + 0x48) > SPOTS && *(const u32 *)(group + 0x4c) ? tag_memory(*(const u32 *)(group + 0x4c)) : 0;
+}
+static void add_words(char *group, const char *words, int which)
+{
+    int block[WORDS / 4];
+    float left, top;
+    memcpy(block, words, WORDS);
+    block[0x10 / 4] = *(const int *)(words + 7 * WORDS + 0x10) | (which >= BT_NONE_LIST ? 0x2000 : 0); /* starts at the left, as those to the right of the picture; room for more letters */
+    block[WORDS_ID / 4] = ID_WORD + which;
+    short *const at = (short *)((char *)block + WORDS_AT);
+    at[0] = at[1] = 1; at[2] = 31; at[3] = which >= BT_NONE_LIST ? 901 : 401;
+    char *const w = ((char *(*)(void *, const void *))(g_base + 0x9ca4f4))(group, block);
+    bt_word_at(which, &left, &top);
+    if (w) move_widget(w, left - 1.0f, top - 1.0f);
+}
+static void layout_update(char *screen, u32 time)
+{
+    own_suit();
+    char *const list = layout_list(screen);
+    const char *const words = group_words(screen, 0);
+    const int seen = layout_seen(screen, list);
+    if (seen >= 0) { u8 table[28]; layout_preset(screen, table); bt_show(seen, table); }
+    unsigned down = 0;
+    for (int pad = 0; pad < 4; pad++) for (int b = 0; b < 16; b++) if (*(const u8 *)(g_base + 0x12aa0d0 + 0x100 * pad + 12 * b + 2)) down |= 1u << b;
+    bt_update((unsigned)(now() * 1000.0), down, g_rear_any);
+    if (g_bt.changed) { g_bt.changed = 0; own_save(); }
+    ((void (*)(void *, u32))g_layout_menus[1])(screen, time);
+
+    char *const group = *(char **)(screen + 0x118);
+    const int custom = g_bt.shown >= BT_PRESETS;
+    if (g_layout.screen != screen) { memset(&g_layout, 0, sizeof g_layout); g_layout.screen = screen; }
+    if (g_layout.group != group) { /* the words of the layout before fade out under the new ones: they go at once */
+        EACH(g, screen) if (g == g_layout.group) show_widget(g, 0, 0);
+        g_layout.group = group; g_layout.added = 0;
+        for (int i = 0; i < SPOTS; i++) g_layout.beside[i] = 0.0f;
+    }
+    if (!group || !words) return;
+    for (; g_layout.added < (custom ? BT_WORDS : 1); g_layout.added++) add_words(group, words, g_layout.added ? g_layout.added - 1 : BT_HINT);
+    const char *const here = custom ? words : group_words(screen, g_bt.shown);
+    static float colors[3][4] = { { 1.0f, 0.85f, 0.85f, 0.85f }, { 1.0f, 0.5f, 0.6f, 0.85f }, { 1.0f, 1.0f, 0.3f, 0.26f } };
+    int n = 0;
+    EACH(w, group) if (*(const int *)(w + 8) == TEXT) {
+        float *const color = (float *)(METHOD(w, 0x48, core_fn)(w) + 0x3c);
+        if (n < SPOTS) {
+            unsigned short text[256];
+            float want = 0.0f;
+            if (here && bt_ours()) /* each of the six has them where its own words need them */
+                want = (float)(((const short *)(words + n * WORDS + WORDS_AT))[1] - ((const short *)(here + n * WORDS + WORDS_AT))[1]) + bt_aside(n, bt_place(bt_view(), bt_view_more(), g_bt.cars, n, text));
+            move_widget(w, want - g_layout.beside[n], 0.0f); g_layout.beside[n] = want;
+            if (!n) memcpy(colors[BT_WHITE], color, 16);
+        } else if (n == SPOTS) memcpy(colors[BT_BLUE], color, 16);
+        else {
+            const int which = n == SPOTS + 1 ? BT_HINT : n - SPOTS - 2;
+            memcpy(color, colors[bt_word_color(which)], 16);
+            show_widget(w, bt_word_seen(which), 0);
+        }
+        if (n <= SPOTS) show_widget(w, !g_bt.editing, 0);
+        n++;
+    }
+    char *picture[2] = { 0, 0 };
+    int have = 0;
+    EACH(g, screen) {
+        if (*(const int *)(g + 8) == KEYS) show_widget(g, 0, 0); /* Confirm and Cancel: ours say more */
+        if (*(const int *)(g + 8) == GROUP && g != group && have < 2) EACH(w, g) if (*(const int *)(w + 8) == BITMAP && have < 2) picture[have++] = w;
+    }
+    if (have == 2) { /* the controller, and the bar behind the layout's name: it goes to the row that is being changed */
+        float right, lower;
+        bt_bar(&right, &lower);
+        show_widget(picture[0], !g_bt.editing, 0);
+        move_widget(picture[1], right - g_layout.right, lower - g_layout.down); g_layout.right = right; g_layout.down = lower;
+    }
+    if (list && (g_bt.editing || g_layout.hid)) { show_widget(list, !g_bt.editing, 0); g_layout.hid = g_bt.editing; }
+}
+static void layout_setup(char *screen)
+{
+    g_bt.shown = g_bt.cars = g_bt.editing = g_bt.waiting = 0;
+    g_layout.screen = 0;
+    char *const list = layout_list(screen);
+    ((void (*)(void *))g_layout_menus[0])(screen);
+    if (list && g_bt.layout) ((void (*)(void *, int, int, int))(g_base + 0x9bfff0))(list, PRESETS_NAME, BT_PRESETS + g_bt.layout - 1, 0);
+}
+static int layout_text(char *screen, int id, unsigned short *out)
+{
+    if (id == ID_LAYOUT || id == ID_LAYOUT + 1) { bt_put(out, 0, id & 1 ? "CUSTOM 2" : "CUSTOM 1"); return 1; }
+    if (id >= ID_WORD && id < ID_WORD + BT_WORDS) { bt_word(id - ID_WORD, out); return 1; }
+    if (id == TITLE && g_bt.editing) {
+        const int done = ((int (*)(void *, int, unsigned short *))g_layout_menus[2])(screen, id, out);
+        int n = 0;
+        while (n < 200 && out[n]) n++;
+        bt_put(out, n, g_bt.shown > BT_PRESETS ? " - CUSTOM 2" : " - CUSTOM 1");
+        return done;
+    }
+    const char *const here = bt_ours() ? group_words(screen, g_bt.shown >= BT_PRESETS || g_bt.shown < 0 ? 0 : g_bt.shown) : 0;
+    if (here) {
+        if (g_bt.shown >= BT_PRESETS && id == *(const int *)(here + SPOTS * WORDS + WORDS_ID)) { out[0] = 0; return 1; }
+        for (int i = 0; i < SPOTS; i++) if (id == *(const int *)(here + i * WORDS + WORDS_ID)) { bt_place(bt_view(), bt_view_more(), g_bt.cars, i, out); return 1; }
+    }
+    return ((int (*)(void *, int, unsigned short *))g_layout_menus[2])(screen, id, out);
+}
+static int layout_input(char *screen, const char *message)
+{
+    const int type = *(const int *)(message + 0x20), key = *(const int *)(message + 0x24);
+    const int what = type == BUTTON ? key == 0 ? BT_A : key == 1 ? BT_B : key == 2 ? BT_X : key == 3 ? BT_Y : BT_OTHER : type == 1 ? BT_PREVIOUS : type == 3 ? BT_NEXT : type == 2 || type == 4 ? BT_ACROSS : BT_OTHER;
+    u8 table[28];
+    layout_preset(screen, table);
+    if (bt_event(what, (unsigned)(now() * 1000.0), table)) return 1;
+    if (what == BT_A && !g_bt.waiting && g_bt.shown >= 0) {
+        bt_choose(g_bt.shown < BT_PRESETS ? 0 : g_bt.shown - BT_PRESETS + 1, table);
+        if (g_bt.changed) { g_bt.changed = 0; own_save(); }
+        if (g_bt.shown >= BT_PRESETS) g_layout_same = layout_had(screen);
+    }
+    const int done = ((message_fn)g_layout_menus[3])(screen, message); /* and back to Game Controls */
+    g_layout_same = -1;
+    return done;
+}
+static int extend_layouts(void)
+{
+    static const struct { u32 slot, original; } k[4] = { { 0x1252b58, 0xa90308 }, { 0x1252bf8, 0xa90c8c }, { 0x1252c38, 0x9c3ab8 }, { 0x1252c98, 0xa903c8 } };
+    void *const mine[4] = { layout_setup, layout_update, layout_text, layout_input };
+    for (int i = 0; i < 4; i++) if (*(char **)(g_base + k[i].slot) != g_base + k[i].original && *(void **)(g_base + k[i].slot) != mine[i]) return 0;
+    if (mprotect(g_base + 0x1250000, 0x4000, 3)) return 0;
+    for (int i = 0; i < 4; i++) { g_layout_menus[i] = g_base + k[i].original; *(void *volatile *)(g_base + k[i].slot) = mine[i]; }
+    mprotect(g_base + 0x1250000, 0x4000, 1);
+    return 1;
+}
 /* ---- "Really exit?" ----
  * B or Back in the main menu. The game has a dialog for B there, to sign out a player without a profile, which nobody has here:
  * the same one is used, with other words. Yes does what the menu's own Exit Game does. more_choice (more.s) starts it on Yes. */
-enum { EXIT_DIALOG = 0x3000f, BUTTON = 13, B_BUTTON = 1, BACK_BUTTON = 13, MAIN_WINDOW = 4 };
-typedef int (*message_fn)(void *screen, const char *message);
+enum { EXIT_DIALOG = 0x3000f, B_BUTTON = 1, BACK_BUTTON = 13, MAIN_WINDOW = 4 };
 static void *g_exit_menus[4];
 static volatile double g_menu_top, g_asked; /* when the main menu was last seen on top, and when the question was last put */
 static volatile int g_back;
@@ -2872,6 +3430,7 @@ __attribute__((visibility("default"))) u8 Java_io_github_summers_1aaron_halo3_Us
 }
 __attribute__((visibility("default"))) int Java_io_github_summers_1aaron_halo3_UsbPad_motors(void **env, void *cls) { return g_base ? usb_motors() : 0; }
 #include "sync.h"
+#include "late.h"
 /* VSync is on or on Auto, and Java has told of the screen's beat (Sync.java). */
 static volatile int g_limit;
 static int sync_wanted(void)
@@ -2883,7 +3442,54 @@ static int sync_wanted(void)
 static int sync_known(void) { return sync_wanted() && g_sync.period > 0; }
 static int sync_on(void) { return sync_known() && !sync_free(g_limit); }
 static int sync_limit(int limit) { g_limit = limit; return sync_on() ? sync_rate(limit) : limit; } /* for the frame rate limit, wherever the game asks for it */
-__attribute__((visibility("hidden"))) void sync_gpu(float ms) { g_sync.gpu = ms; }
+/* Frames that begin as late as they may (late.h). What it has to know comes by the pointers the port calls Vulkan through: when the
+ * drawing waits for the GPU (0x1082d48, as each frame is begun), and when a frame goes to it. */
+static int (*g_vk_wait)(void *, u32, void *const *, u32, u64), (*g_vk_submit)(void *, u32, const void *, void *), (*g_vk_submit2)(void *, u32, const void *, void *), (*g_vk_status)(void *, void *);
+static void *volatile g_vk_device;
+static long clock_ns(void) { long t[2] = { 0, 0 }; clock_gettime(1, t); return t[0] * 1000000000L + t[1]; }
+static void late_lock(int on)
+{
+    if (!on) { __atomic_clear(&g_late.lock, __ATOMIC_RELEASE); return; }
+    while (__atomic_test_and_set(&g_late.lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
+}
+static int vk_wait(void *device, u32 count, void *const *fences, u32 all, u64 most)
+{
+    if ((char *)__builtin_return_address(0) != g_base + 0x1082d4c) return g_vk_wait(device, count, fences, all, most);
+    const long from = clock_ns();
+    const int done = g_vk_wait(device, count, fences, all, most);
+    const long to = clock_ns();
+    late_lock(1);
+    if (done) late_reset(); else late_waited(fences[0], from, to);
+    late_lock(0);
+    return done;
+}
+static void vk_goes(void *fence)
+{
+    if (!fence) return;
+    late_lock(1);
+    int ours = 0; /* other things go to the GPU too */
+    for (int i = 0; i < g_late.drawing; i++) ours |= g_late.drawn[i].fence == fence;
+    if (ours) {
+        void *const last = late_last();
+        late_handed(fence, clock_ns(), last && (last == g_late.passed || g_vk_status(g_vk_device, last) == 0), g_sync.gpu);
+    }
+    late_lock(0);
+}
+static int vk_submit(void *queue, u32 count, const void *what, void *fence) { vk_goes(fence); return g_vk_submit(queue, count, what, fence); }
+static int vk_submit2(void *queue, u32 count, const void *what, void *fence) { vk_goes(fence); return g_vk_submit2(queue, count, what, fence); }
+static void vk_take(char *vk)
+{
+    void **const wait = (void **)(vk + 0x160), **const submit = (void **)(vk + 0x110), **const submit2 = (void **)(vk + 0x450);
+    void *const status = *(void **)(vk + 0x170), *const device = *(void **)(vk + 0x5f8);
+    if (*wait == (void *)vk_wait || !*wait || !*submit || !status || !device) return;
+    late_lock(1); late_reset(); g_late.passed = 0; late_lock(0);
+    *(void **)&g_vk_status = status; g_vk_device = device;
+    *(void **)&g_vk_wait = *wait; *(void **)&g_vk_submit = *submit; *(void **)&g_vk_submit2 = *submit2;
+    __atomic_store_n(submit, (void *)vk_submit, __ATOMIC_RELEASE);
+    if (*submit2) __atomic_store_n(submit2, (void *)vk_submit2, __ATOMIC_RELEASE);
+    __atomic_store_n(wait, (void *)vk_wait, __ATOMIC_RELEASE);
+}
+__attribute__((visibility("hidden"))) void sync_gpu(float ms, char *vk) { g_sync.gpu = ms; vk_take(vk); }
 __attribute__((visibility("hidden"))) long sync_time(long shown, long late) /* a frame is handed over: when it is to be on the screen */
 {
     if (!sync_on()) { g_sync.due = 0; return 0; }
@@ -2892,7 +3498,6 @@ __attribute__((visibility("hidden"))) long sync_time(long shown, long late) /* a
 }
 /* The game's two clocks wait here, each by its own count of 50 million a second: the main loop's stands still while the game is away. */
 static void (*g_sleep)(long), (*g_blank)(long);
-static long clock_ns(void) { long t[2] = { 0, 0 }; clock_gettime(1, t); return t[0] * 1000000000L + t[1]; }
 static int sync_ours(void) { return *(const volatile int *)(g_base + 0x45ee0c4) && g_limit > 0; } /* once the settings are in */
 static long sync_ask(struct sync_clock *c, u64 count, long until, int loop)
 {
@@ -2903,6 +3508,20 @@ static long sync_ask(struct sync_clock *c, u64 count, long until, int loop)
     return sync_until(c, until * 20, at * 20, clock_ns(), on, step, loop) / 20;
 }
 static void loop_until(long until) { g_sleep(sync_ask(&g_sync.loop, 0x117d710, until, 1)); }
+/* The loop asks for the time with every frame, whether it is early or late (0xb0f414), right before the controllers are read. */
+static int (*g_loop_clock)(long *);
+static int loop_clock(long *at)
+{
+    const int is = g_loop_clock(at);
+    if ((char *)__builtin_return_address(0) != g_base + 0xb0f418 || sync_on() || !g_sleep) return is;
+    const long time = clock_ns();
+    late_lock(1);
+    const long to = late_begin(time);
+    late_lock(0);
+    if (to <= time) return is;
+    g_sleep(*at + (to - time) / 20);
+    return g_loop_clock(at);
+}
 static void blank_until(long until) { g_blank(sync_ask(&g_sync.blank, 0x112c604, until, 0)); }
 /* A frame is drawn, and the game is about to wait for a blank: it waits for its turn here instead. */
 static volatile int g_waited;
@@ -2975,10 +3594,24 @@ static void show(void *front)
     }
     before = time;
 }
+static int extend_rears(void)
+{
+    if (!g_source) {
+        void *const android = dlopen("libandroid.so", 2);
+        *(void **)&g_scan_code = android ? dlsym(android, "AKeyEvent_getScanCode") : 0;
+        *(void **)&g_key_flags = android ? dlsym(android, "AKeyEvent_getFlags") : 0;
+        void **const slot = (void **)(g_base + 0x127ec30); /* AInputEvent_getSource, asked for each event */
+        if (mprotect((void *)((u64)slot & ~0x3fffull), 0x4000, 3)) return 0;
+        *(void **)&g_source = *slot;
+        *slot = (void *)rear_source;
+        mprotect((void *)((u64)slot & ~0x3fffull), 0x4000, 1);
+    }
+    return stand_in(0x127a048, 0x9b7108, (void *)buttons_update, (void **)&g_buttons);
+}
 static int extend_show(void)
 {
     const int beat = stand_in(0x127aed8, 0x117d7b4, (void *)loop_until, (void **)&g_sleep) & stand_in(0x127dd98, 0x112c968, (void *)blank_until, (void **)&g_blank)
-        & stand_in(0x127dd90, 0x10cbba0, (void *)worked, (void **)&g_wants);
+        & stand_in(0x127dd90, 0x10cbba0, (void *)worked, (void **)&g_wants) & stand_in(0x127aed0, 0x117d710, (void *)loop_clock, (void **)&g_loop_clock);
     return stand_in(0x127c680, 0x10c7ce8, (void *)show, (void **)&g_show) & beat;
 }
 /* The last three seconds of them, or as many as fit, the newest first; how many, or -1 while the graph is off. */
@@ -3033,17 +3666,22 @@ int Java_io_github_summers_1aaron_halo3_Tuning_apply(void **env, void *cls, void
     }
     if (g_value[WEAPON] > 0 && g_value[WEAPON] < WEAPON_LEAST) g_value[WEAPON] = 10; /* 1 was once the standard size */
     publish();
+    own_load();
+    own_suit();
     g_unlock = g_base + 0x9d5460;
     g_hooks[0] = hook_count; g_hooks[1] = hook_read; g_hooks[2] = hook_change; g_hooks[3] = hook_loop; g_hooks[4] = hook_cap; g_hooks[5] = hook_tab; g_hooks[6] = hook_fire; g_hooks[7] = hook_mix; g_hooks[8] = hook_simple; g_hooks[9] = hook_speed; g_hooks[10] = hook_delay; g_hooks[11] = hook_clear; g_hooks[12] = hook_bob;
     g_hooks[13] = hook_settle; g_hooks[14] = hook_pose; g_hooks[15] = hook_reticle; g_hooks[16] = hook_shot; g_hooks[17] = hook_spread; g_hooks[18] = hook_born; g_hooks[19] = rumbled; g_hooks[20] = hook_unlock; g_hooks[21] = hook_dress;
     g_next = g_base + 0xf96a24;
-    g_hooks[22] = bots_text; g_hooks[23] = bots_setting; g_hooks[24] = bots_choice; g_hooks[25] = bots_set; g_hooks[26] = hook_name; g_hooks[27] = hook_next; g_hooks[28] = hook_sway; g_hooks[29] = hook_first; g_hooks[30] = hook_team; g_hooks[31] = hook_keep; g_hooks[32] = sync_limit; g_hooks[33] = hook_gpu; g_hooks[34] = hook_due; g_hooks[35] = hook_ready;
+    g_hooks[22] = bots_text; g_hooks[23] = bots_setting; g_hooks[24] = bots_choice; g_hooks[25] = bots_set; g_hooks[26] = hook_name; g_hooks[27] = hook_next; g_hooks[28] = hook_sway; g_hooks[29] = hook_first; g_hooks[30] = hook_team; g_hooks[31] = hook_keep; g_hooks[32] = sync_limit; g_hooks[33] = hook_gpu; g_hooks[34] = hook_due; g_hooks[35] = hook_ready; g_hooks[36] = hook_felt; g_hooks[37] = (void *)aim_help;
     __atomic_store_n(&g_pad->hooks, (void *const *)g_hooks, __ATOMIC_RELEASE);
     extend_input();
     if (!extend_hud()) __android_log_write(5, "Halo3Tuning", "No soft edges while aiming");
     if (!extend_show()) __android_log_write(5, "Halo3Tuning", "No graph of frame times, or no VSync by the screen");
     if (!extend_exit()) __android_log_write(5, "Halo3Tuning", "No question before leaving");
     if (!extend_menus()) __android_log_write(5, "Halo3Tuning", "Menu rows not added");
+    if (!extend_rears()) __android_log_write(5, "Halo3Tuning", "Only the usual buttons");
+    if (!extend_layouts()) __android_log_write(5, "Halo3Tuning", "No layouts of the player's own");
+    if (!extend_tabs()) __android_log_write(5, "Halo3Tuning", "No LB and RB for the tabs, or no Y in Settings");
     if (!extend_settings()) __android_log_write(5, "Halo3Tuning", "No last row in Settings");
     if (!extend_controls()) { __android_log_write(5, "Halo3Tuning", "Game Controls rows not added"); return 4; }
     return 0;

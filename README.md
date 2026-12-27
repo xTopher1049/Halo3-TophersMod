@@ -1,4 +1,4 @@
-# Halo3 - Topher's Mod
+# Halo 3 - Topher's Mod
 
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/xtopher)
 
@@ -21,6 +21,7 @@ Get the APK from the [releases page](https://github.com/xTopher1049/Halo3-Topher
 - **Zoom:** 1.7x for pistols and 2x for the other guns without a scope.
 - **While aiming:** you walk 50% slower, the gun is held steadier and the edges of the screen blur.
 - **Truer shots:** 30% less spread and 30% more range with guns that have no scope. The reticle gets smaller to show it.
+- **Aim assist reaches 30% farther too,** with every gun, and the reticle turns red from that much farther away. With an Assault Rifle that is about 30 m instead of 23 m.
 - **Scoped guns** use LT too. On the Sniper Rifle and Beam Rifle, a light pull gives 5x and a full pull 10x. On triggers that are only on or off, click the right stick to switch.
 - **Moved buttons:** right stick click is the helmet's 2x zoom, and grenades are on LB. Dual wielding is off while this setting is on.
 - **Recoil:** your aim climbs with each shot, half as much from the hip. Not for guns with a scope.
@@ -40,6 +41,8 @@ Halo sends out rumble as you play, but on Android it went nowhere. The mod passe
 
 - **Controller:** rumble goes straight to your controller over USB, with no root and no extra apps, up to 200%. It works with USB controllers in Xbox mode, and was tested with the GameSir G8+ MFi. On that one, hold the 3-line and 3-dot buttons until the light turns green, then allow USB access.
 - **Device:** your phone, tablet or handheld vibrates too. It needs a vibration motor.
+
+**Each gun feels different.** 16 guns have a rumble of their own: a Needler ticks, a Magnum snaps, a Shotgun thumps and a Rocket Launcher shakes. Turrets, vehicles, melee and hits you take feel as before.
 
 One setting under Game Controls, Vibration, picks Device, Controller, Both or Off. It is on Both by default. Each has its own strength below it, and you feel a short buzz when you change them. If one says Not Found, the mod can't find that controller or motor.
 
@@ -68,6 +71,17 @@ The setting is Bot Difficulty, under Bots in a custom game's options. You can al
 
 ### Armor
 **Unlock All Armor** lets you wear every piece in multiplayer, earned or not. It doesn't touch your achievements or progress. It is on by default, under General.
+
+### Button layouts
+**CUSTOM 1 and CUSTOM 2** are layouts you make yourself. They come after the game's own six, under Game Controls, Button Layout. Each starts as a copy of the layout you use now.
+
+- **On foot and vehicles are separate,** so one button can do different things in each.
+- **Two buttons for one action:** press A on an action and then the button you want. Do it again to add a second one. X clears an action, and Y resets them all.
+- **Aim and Sprint** can have buttons of their own while those settings are on. An action without a button shows in red.
+- **The picture is right:** on every layout, it shows what each button does with your aiming and sprint settings. X switches it between on foot and vehicles.
+- **Back buttons:** they work if your controller sends them to Android, such as M1 and M2 on the AYN Odin. They are for the first player, and only in CUSTOM 1 and 2.
+
+Some controllers' back buttons can only copy another button, such as those on the GameSir G8+ MFi. Set them to copy one the game doesn't use, like D-pad Down, then add that to an action in CUSTOM 1 or 2.
 
 ### Movement and controls
 
@@ -100,6 +114,7 @@ A steady 60 on the FPS counter can still stutter, if some frames stay on screen 
 
 - **One clock:** the game keeps time with a simulated Xbox signal that knew nothing of your screen. Now the game, the drawing and the screen all go by the same beat.
 - **Less input delay:** each frame starts as late as it safely can, so it shows your latest input. 60 Hz screens gain the most.
+- **Below your FPS cap as well:** when your device can't reach the cap, frames no longer wait in line for the GPU. In my tests with a simulated GPU, that cut the delay by about half at 30 to 45 FPS, at nearly the same frame rate.
 - **The right refresh rate:** it asks your screen for a rate that your FPS cap fits into evenly. On Android 13 and newer it also uses Android's exact frame times.
 
 VSync, under Display, has three settings:
@@ -129,6 +144,9 @@ The effect starts at 15 m. The setting is called Enhanced Weapon Effects. You ca
 **Music, dialogue and footsteps** each have their own volume, 0 to 200%.
 
 ### Menus and launcher
+- LB and RB switch tabs in the Start menu, in the main menu and while you play.
+- What's New shows what changed, once after each update. Press Y in Settings to see it again.
+- Leaving a campaign level fades to black and back in under half a second, down from about four.
 - Exit Game in the main menu, and "Really exit?" on B or Back.
 - Yes is highlighted first for End Game and Save and Quit.
 - Settings pages show 10 rows instead of 7.

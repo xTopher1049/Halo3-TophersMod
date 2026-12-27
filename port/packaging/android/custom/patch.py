@@ -4,7 +4,7 @@ import os,sys,struct,zipfile,zlib,hashlib
 src,dst=sys.argv[1:3]; stick,hooks,dex,dex2,helper,more=[open(x,'rb').read() for x in sys.argv[3:9]]; bots=open(sys.argv[10],'rb').read(); BOTS={n:int(a,16) for a,n in (l.split() for l in open(sys.argv[11]))}; MORE={n:int(a,16) for a,n in (l.split() for l in open(sys.argv[9]))}
 OLD='io.github.summers_aaron.halo3'; NEW='io.github.xtopher1049.halo3'
 PAD=0x1362460
-MOD='10' # the mod's own number, after the game's: raise it for each release, and name the release's tag the same (v0.13.5.1)
+MOD='11' # the mod's own number, after the game's: raise it for each release, and name the release's tag the same (v0.13.5.1)
 REPO='xTopher1049/Halo3-TophersMod' # where the launcher looks for updates
 def patch_so(b):
     assert hashlib.sha256(b).hexdigest()=='217b305c150333c8f3b1768d1907a8388472a10cb37da8285bed86a767beb9a8','this patch only fits the 0.13.5 build'
@@ -60,7 +60,7 @@ def patch_so(b):
         assert w(f)==first==struct.unpack_from('<I',bots,28*i+20)[0],(hex(f),hex(w(f)),hex(first))
         put(f,0x14000000|((cave+28*i-f)>>2&0x3ffffff))
     for va,old,name in ((0xf9674c,0x8b080123,'name'),(0xf969f8,0xb9400aa8,'next'),(0xfb3650,0xbd01c3e0,'sway'),(0xf8f0e8,0x52800048,'first'),
-                        (0xf96a88,0xb9000ea8,'team'),(0xf913d0,0xb841c2f6,'keep'),(0x10cb9e0,0x97ffff93,'rate'),(0x1083010,0xbd0ecf60,'gpu'),(0x1102d98,0xf90b927f,'due'),(0xb0f0c4,0x710f9c1f,'ready')): # and the teams they can be on
+                        (0xf96a88,0xb9000ea8,'team'),(0xf913d0,0xb841c2f6,'keep'),(0x10cb9e0,0x97ffff93,'rate'),(0x1083010,0xbd0ecf60,'gpu'),(0x1102d98,0xf90b927f,'due'),(0xb0f0c4,0x710f9c1f,'ready'),(0x940918,0xfd404001,'felt'),(0x88e06c,0x97fffdcb,'help'),(0x88ebfc,0x97fffae7,'help')): # and the teams they can be on
         assert w(va)==old,(hex(va),hex(w(va))); put(va,0x94000000|((BOTS['bots_'+name]-va)>>2&0x3ffffff))
     assert w(0xa2e16c)==0x528000a0 and w(0xa2e180)==0x528000c8; put(0xa2e16c,0x52800100); put(0xa2e180,0x52800128) # eight levels for all bots, and for one also the default
     # waits up to 100 ms were left out; now up to 20 (sound_delay leaves out the rest for anything but guns)
@@ -128,7 +128,7 @@ def permit(d,permission):
 def manifest(x):
     if x==OLD: return NEW
     if x.startswith('.Halo3') or x in('.InstallResultActivity','.PrewarmService'): return OLD+x
-    if x=='Halo 3': return "Halo3 - Topher's Mod"
+    if x=='Halo 3': return "Halo 3 - Topher's Mod"
     if x=='v0.13.5': return x+'.'+MOD
     return x
 
