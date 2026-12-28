@@ -25,7 +25,7 @@ In the game's settings, and in the launcher's Settings (all but Button Layout, B
 | Game Controls | Recoil | Off, On | On |
 | Game Controls | Vibration | Off, Device, Controller, Both | Both |
 | Game Controls | Device Strength | 25 to 100%, by 25% | 100% |
-| Game Controls | Controller Strength (USB controllers in Xbox mode) | 25 to 200%, by 25% | 100% |
+| Game Controls | Controller Strength (USB controllers in Xbox mode, and Bluetooth ones that Android can rumble) | 25 to 200%, by 25% | 100% |
 | Graphics | Field of View | 60 to 120 | 85 |
 | Graphics | Weapon Size | Scales with FOV, or 50 to 150%, by 10% | Scales with FOV |
 | Graphics | Flashlight | Original, Realistic | Realistic |
@@ -70,6 +70,7 @@ build, and publish a release whose tag is the app's version, such as `v0.13.5.2`
   later). It reads the rattle of a sprinter's gear from the player's own `shared.map`; no game audio is in the mod
 - `src/Tuning.java`: the launcher's side, and what passes the device's motion to the game
 - `src/UsbPad.java`: reads a USB controller in Xbox mode and makes it rumble
+- `src/Pads.java`: rumble for the controllers that Android itself can shake
 - `src/Shake.java`: the device's own vibration
 - `src/Meter.java`: the FPS meter
 - `src/sync.h`, `src/Sync.java`: frame timing and VSync, and what tells the game when the screen refreshes

@@ -51,7 +51,7 @@ public final class Tuning {
     static native boolean leaving();
     /** Whether Buy Me a Coffee was chosen in Settings since the last call. */
     static native boolean tip();
-    /** Whether Y was pressed there, for what is new. */
+    /** Whether X was pressed there, for what is new. */
     static native boolean fresh();
     /** Whether Calibrate Zero Point was. */
     static native boolean zero();
@@ -162,7 +162,7 @@ public final class Tuning {
             aiming(gyro[0], value(p, "flipgyro", 0, 0, 3));
             int result = apply(file(a).getPath(), list, l, r, f, w, g, tap(p), value(p, "aim", 0, 0, 1), flash(p),
                     value(p, "sprint", 1, 0, 1), value(p, "distance", 5, 0, 10), value(p, "sights", 1, 0, 1), value(p, "recoil", 1, 0, 1));
-            if (result == 0 || result == 4) { watch(a); News.start(a); news(a); sounds(); motion(a); UsbPad.start(a); Shake.start(a); Meter.start(a); Sync.start(a); }
+            if (result == 0 || result == 4) { watch(a); News.start(a); news(a); sounds(); motion(a); UsbPad.start(a); Pads.start(a); Shake.start(a); Meter.start(a); Sync.start(a); }
             Log.i("Halo3Tuning", "left " + l + "% right " + r + "% fov " + f + " result " + result);
         } catch (Throwable t) { Log.e("Halo3Tuning", "Settings not applied; using the built-in defaults", t); }
     }
@@ -495,7 +495,7 @@ public final class Tuning {
         vibration = spinner(a, form, "Vibration", new String[] {"Off", "Device", "Controller", "Both"}, shake[0]);
         device = spinner(a, form, moves ? "Device strength" : "Device strength (no vibration motor found)", Arrays.copyOf(shakes, 4), shake[1] - 1);
         device.setEnabled(moves);
-        rumble = spinner(a, form, "Controller strength (USB controllers in Xbox mode)", shakes, shake[2] - 1);
+        rumble = spinner(a, form, "Controller strength (USB, and Bluetooth where Android can)", shakes, shake[2] - 1);
         under(a, form, device, rumble);
         shakeRows(form, shake[0]);
         AdapterView.OnItemSelectedListener feel = new AdapterView.OnItemSelectedListener() {

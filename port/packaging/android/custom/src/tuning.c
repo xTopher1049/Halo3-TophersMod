@@ -37,7 +37,7 @@ static const struct { int page; const char *key, *label, *about; int low, high, 
     { AUDIO, "footsteps", "Footsteps Volume", "Everyone's footsteps, yours too, and the rattle of gear while sprinting. 100% is standard, 0% is off. Applies now.", 0, 200, 10, 100 },
     { CONTROLS, "gyrox", "GYRO HORIZONTAL", "How far your aim turns left and right as you turn the device.", 0, 12, 1, 4 }, /* by 25% */
     { CONTROLS, "gyroy", "GYRO VERTICAL", "How far your aim moves up and down as you tilt the device.", 0, 12, 1, 4 },
-    { CONTROLS, "rumble", "CONTROLLER STRENGTH", "For USB controllers in Xbox mode. Not Found: none is connected. GameSir G8+ MFi: hold the 3-line and 3-dot buttons until the light turns green, then allow USB access.", 1, 8, 1, 4 }, /* by 25% */
+    { CONTROLS, "rumble", "CONTROLLER STRENGTH", "For USB controllers in Xbox mode, and Bluetooth ones that Android can rumble. Not Found: there is none. GameSir G8+ MFi: hold the 3-line and 3-dot buttons until the light turns green, then allow USB access.", 1, 8, 1, 4 }, /* by 25% */
     { CONTROLS, "device", "DEVICE STRENGTH", "How hard your phone, tablet or handheld vibrates. Not Found: it has no vibration motor.", 1, 4, 1, 4 }, /* by 25% */
     { DISPLAY, "meter", "FPS Meter", "Shows the frame rate in the top left corner. The graph shows how long each frame took over the last 3 seconds: spikes are stutters. Applies now.", 0, 2, 1, 0 },
     { CONTROLS, "gyroaim", "GYRO AIMING", "Aim by moving the device. Aiming: only while you hold the left trigger, with Aim Down Sights on. Always: all the time, in vehicles too.", 0, 2, 1, WHILE_AIMING },
@@ -58,7 +58,7 @@ static int g_vibrate = BY_DEVICE | BY_CONTROLLER; /* what vibrates, at the start
 static int g_reticle_size = 100, g_growth = 1; /* percent, and whether it grows, at the start */
 static int g_center, g_armor = 1, g_level = 3; /* the centered crosshair, all armor and the bots' level, at the start */
 static char *g_base;
-static void *g_hooks[38]; /* what stands in for the game's own code */
+static void *g_hooks[46]; /* what stands in for the game's own code */
 static struct pad *g_pad;
 static char g_file[512], g_maps[32768];
 
@@ -68,6 +68,10 @@ static void put_int(char *out, u64 cap, int v) { char b[12]; int i = 11; b[11] =
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 static float tan_(float), atan_(float);
+static void see(u32 player, float sprinting);
+/* What each player on this device sees: the view as a part of the game's, what the gun's is of its usual size, how far into a sprint,
+ * and the gun's part of the view as the game last drew it (split screen has its own). */
+static struct { volatile float scale, gun, sprint, drawn; } g_eyes[4];
 #define WEAPON_LEAST 5 /* tenths; 0 goes with the view */
 /* The gun's own field of view, as a part of the world's. At 19.14 degrees up and down from the middle it is as large as in the game. */
 static float gun_view(void)
@@ -83,6 +87,7 @@ static void publish(void)
     g_pad->fp_scale = (float)fov / 70.0f;
     g_pad->follow_fov = (float)fov * 0.01745329252f;
     *(volatile float *)(g_base + 0x12f6350) = gun_view();
+    for (u32 i = 0; i < 4; i++) if (g_eyes[i].scale > 0.0f) see(i, g_eyes[i].sprint);
     g_pad->crosshair = g_value[CENTER] ? 0.0f : 1.0f;
 }
 static volatile int g_trying; /* rows whose value is not saved until it has worked, by bit */
@@ -1048,7 +1053,7 @@ static int is_flashlight(const char *light)
 enum { HELMET = 1, GUN = 2 };
 static volatile int g_mode[4] = { HELMET, HELMET, HELMET, HELMET };
 static volatile int g_hand[4] = { -1, -1, -1, -1 }; /* the gun in their hands */
-static struct held { double seen; float aim[3], rest[3], last[3], steady, helmet, spot, power, close, beam; int falling, gun, started; } g_held[4];
+static struct held { double seen, dark; float aim[3], rest[3], last[3], steady, helmet, spot, power, close, beam; int falling, gun, started; } g_held[4];
 static double now(void) { long t[2] = { 0, 0 }; clock_gettime(1, t); return (double)t[0] + (double)t[1] * 1e-9; } /* CLOCK_MONOTONIC */
 
 /* The gun's light: 3700 K, slightly to the rosy side of a glowing wire's color, as an eye used to 5000 K sees it; of brightness 1 */
@@ -1195,6 +1200,15 @@ static void dim(struct held *h, int object, float dt, int fresh)
     h->close += (cube_fall(v, 0.35f, 0.003f) - h->close) * k;
     h->beam += (cube_fall(v, 1.1f, 0.15f) - h->beam) * k;
 }
+/* Whose screen a list of lights is for: it is a part of that player's view. -1: another list. */
+static int viewer(const char *list)
+{
+    enum { VIEW = 0x22d8e40, LIGHTS = 0xc00, USER = 0x2a04 };
+    const char *const view = *(const char *const *)(g_base + VIEW);
+    if (!view || list != view + LIGHTS) return -1;
+    const int user = *(const int *)(view + USER);
+    return user >= 0 && user < 4 ? user : -1;
+}
 #define LAG 0.045f          /* seconds */
 #define LAG_COS 0.99813480f /* the helmet's beam is never more than 3.5 degrees behind the eyes */
 #define LAG_SIN 0.06104854f
@@ -1221,9 +1235,9 @@ __attribute__((visibility("hidden"))) int simple_light(const char *light, const 
     for (int i = 0; i < 3; i++) up[i] -= ahead[i] * lean;
     if (!unit(up)) return 0;
     left[0] = up[1] * ahead[2] - up[2] * ahead[1]; left[1] = up[2] * ahead[0] - up[0] * ahead[2]; left[2] = up[0] * ahead[1] - up[1] * ahead[0];
-    int player = 0;
-    const int owner = *(const int *)(light + 0x44);
-    for (int i = 0; i < 4; i++) if (owner != -1 && g_own[i][0] == owner) player = i;
+    const int owner = *(const int *)(light + 0x44), whose_view = viewer(list); /* nobody sees another's own light */
+    int player = whose_view < 0 ? 0 : whose_view;
+    for (int i = 0; whose_view < 0 && i < 4; i++) if (owner != -1 && g_own[i][0] == owner) player = i;
     struct held *h = &g_held[player];
     const double time = now();
     float dt = (float)(time - h->seen);
@@ -1238,6 +1252,10 @@ __attribute__((visibility("hidden"))) int simple_light(const char *light, const 
     dim(h, owner, dt, !(h->spot > 0.004f)); /* at once while the light is off */
     h->helmet = fade(h->helmet, power, h->falling, mode & HELMET, dt);
     h->spot = fade(h->spot, power, h->falling, mode & GUN, dt);
+    /* The game has it on and nothing of ours shows, for whatever reason: then its own. */
+    if (h->falling || power < 0.5f || h->helmet > 0.1f || h->spot > 0.1f) h->dark = 0.0;
+    else if (!(h->dark > 0.0)) h->dark = time;
+    else if (time - h->dark > 0.5) return 0;
     /* The helmet follows the eyes a moment late. */
     float aim[3], side[3];
     for (int i = 0; i < 3; i++) aim[i] = fresh ? ahead[i] : h->aim[i] + (ahead[i] - h->aim[i]) * (dt / (LAG + dt));
@@ -1476,7 +1494,7 @@ __attribute__((visibility("hidden"))) void aim_gun(const char *hands, const char
         const char *view = *views + 0x3d0 * (u64)player;
         const float world = *(const float *)(view + 0x184) * 0.5f, low = *(const float *)(view + 0x1a8);
         if (world > 0.05f && world < 1.1f && low > -0.5f && low < 0.5f) {
-            const float tipped = tan_(world) * low, drawn = world * 0.785f, gun = drawn * *(volatile float *)(g_base + 0x12f6350);
+            const float tipped = tan_(world) * low, drawn = world * 0.785f, gun = drawn * (g_eyes[player].drawn > 0.0f ? g_eyes[player].drawn : gun_view()) * (g_eyes[player].gun > 0.0f ? g_eyes[player].gun : 1.0f);
             const float to = tan_(gun) * tipped / tan_(drawn);
             down = (to < 0.0f ? -atan_(-to) : atan_(to)) - (tipped < 0.0f ? -atan_(-tipped) : atan_(tipped));
         }
@@ -1681,6 +1699,13 @@ static int pad_of(u32 player) /* 4: none */
     const u32 pad = who == -1 ? 4 : *(const u32 *)(*users + 0x34 + 4 * (u64)(who & 0xffff));
     return pad < 4 ? (int)pad : 4;
 }
+/* Whose rumble goes where: the controller that this player's input comes from. The game looks for the first one signed in as that
+ * player instead, which with two of them connected can be the one nobody is playing on. */
+static int whose(int user)
+{
+    const int pad = (u32)user < 4 ? pad_of((u32)user) : 4;
+    return pad < 4 ? pad : ((int (*)(int))(g_base + 0xaa0b28))(user);
+}
 /* The pull of the trigger, 0 to 1, as steps: 1 as soon as it moves, 2 all the way. It has to go back a little further than it came. */
 static int pulled(float amount, int was, int steps)
 {
@@ -1785,8 +1810,13 @@ static int usb_says(int buttons, int triggers, int left, int right) /* triggers:
     seats_lock(0);
     return mine;
 }
+/* The other controllers, which Android has: as many of them as it can shake, Pads.java does. */
+static struct { volatile u32 motors; volatile double asked; } g_stir[4];
+static volatile int g_moving; /* the places with such a one, a bit each, */
+static volatile int g_apart;  /* and of those the ones that are not part of this device */
 static int rumbled(u64 player, u32 strong, u32 weak)
 {
+    if (player < 4) { g_stir[player].motors = (strong & 0xffff) << 16 | (weak & 0xffff); put_time(&g_stir[player].asked); }
     if ((int)player == g_usb) { g_motors = (strong & 0xffff) << 16 | (weak & 0xffff); put_time(&g_asked_motors); }
     if ((int)player == g_first) { g_shakes = (strong & 0xffff) << 16 | (weak & 0xffff); put_time(&g_asked_shakes); }
     return ((int (*)(u64, u32, u32))(g_base + 0x116ac30))(player, strong, weak);
@@ -1868,11 +1898,10 @@ __attribute__((visibility("hidden"))) void felt(char *all, float *out)
     out[0] += strong; out[1] += weak;
 }
 /* What the motors are to do now, strong | weak << 8, 0 to 255. Nothing once the game has not asked for a quarter of a second. */
-static int usb_motors(void)
+static int motors_now(int show, u32 motors, const volatile double *asked)
 {
-    const int show = buzzing(BY_CONTROLLER);
-    const u32 motors = show ? 0x80008000u : g_motors;
-    if (g_usb < 0 || !(g_value[VIBRATE] & BY_CONTROLLER) || !(show || ago(&g_asked_motors) < 0.25)) return 0;
+    if (show) motors = 0x80008000u;
+    if (!(g_value[VIBRATE] & BY_CONTROLLER) || !(show || ago(asked) < 0.25)) return 0;
     int out = 0;
     for (int i = 0; i < 2; i++) {
         const u32 want = (i ? motors & 0xffff : motors >> 16) * (u32)g_value[RUMBLE] / 4 >> 8; /* 4 is 100% */
@@ -1880,12 +1909,29 @@ static int usb_motors(void)
     }
     return out;
 }
+static int usb_motors(void) { return g_usb < 0 ? 0 : motors_now(buzzing(BY_CONTROLLER), g_motors, &g_asked_motors); }
+static int pad_seated(int seat)
+{
+    if ((u32)seat > 3) return 0;
+    seats_lock(1);
+    const struct seat *const s = &seats()[seat];
+    const int device = s->connected && s->device > 0 ? s->device : 0;
+    seats_lock(0);
+    return device;
+}
+static int pad_motors(int seat)
+{
+    if ((u32)seat > 3) return 0;
+    const int moving = g_moving, first = moving >> (g_first & 3) & 1 ? g_first : __builtin_ctz((u32)moving | 16); /* who feels a setting just made */
+    return motors_now(seat == first && buzzing(BY_CONTROLLER), g_stir[seat].motors, &g_stir[seat].asked);
+}
 /* The same for the device's one motor, which goes by the stronger of the two. -1: the setting is off. */
 static int device_motor(void)
 {
     if (!(g_value[VIBRATE] & BY_DEVICE)) return -1;
     if (buzzing(BY_DEVICE)) return 255 * g_value[DEVICE] / 4;
     if (!(ago(&g_asked_shakes) < 0.25)) return 0;
+    if (g_value[VIBRATE] & BY_CONTROLLER && g_apart >> (g_first & 3) & 1) return 0; /* the first player's controller does it, and nobody holds this device */
     const u32 both = g_shakes, strong = both >> 16, weak = both & 0xffff;
     return (int)((strong > weak ? strong : weak) * (u32)g_value[DEVICE] / 4 >> 8);
 }
@@ -2227,19 +2273,34 @@ static void sights(char *user, u32 player, int unit, const char *u, int seat, in
         if (look[i] != state[player].set[i]) look[i] = state[player].set[i];
     }
 }
-/* The first player's field of view: the setting, a little more while sprinting, less in the sights. */
+/* A player's field of view: the setting, a little more while sprinting, less in the sights. */
 static float tall(float half) { return atan_(0.75f * tan_(half)); } /* half the view's height, from half its width at 4:3 */
-static void see(float sprinting)
+static void see(u32 player, float sprinting)
 {
-    static int changed;
-    const float wide = (float)g_value[FOV] / 70.0f * (1.0f + SPRINT_VIEW * sprinting), ease = g_sight[0].ease;
-    volatile float *const weapon = (volatile float *)(g_base + 0x12f6350); /* the gun's own field of view, as a part of the world's */
-    const float usual = gun_view();
-    if (!(ease > 0.0f)) { g_pad->fp_scale = wide; if (changed) *weapon = usual; changed = 0; return; }
-    const float half = wide * 0.610865238f, close = 1.0f + (g_sight[0].zoom - 1.0f) * ease * ease * (3.0f - 2.0f * ease); /* 35 degrees */
+    const float wide = (float)g_value[FOV] / 70.0f * (1.0f + SPRINT_VIEW * sprinting), ease = g_sight[player].ease;
+    g_eyes[player].sprint = sprinting;
+    if (!(ease > 0.0f)) { g_eyes[player].scale = wide; g_eyes[player].gun = 1.0f; return; }
+    const float half = wide * 0.610865238f, close = 1.0f + (g_sight[player].zoom - 1.0f) * ease * ease * (3.0f - 2.0f * ease); /* 35 degrees */
     const float now_half = half < 1.1f ? atan_(tan_(half) / close) : half / close;
-    g_pad->fp_scale = now_half / 0.610865238f;
-    if (half < 1.1f) { *weapon = usual * tall(half) / tall(now_half); changed = 1; } /* the gun is not magnified with the world */
+    g_eyes[player].scale = now_half / 0.610865238f;
+    g_eyes[player].gun = half < 1.1f ? tall(half) / tall(now_half) : 1.0f; /* the gun is not magnified with the world */
+}
+/* The first person camera looks through a character's eyes: how wide, by whose they are (hook_eyes, cap.s). */
+__attribute__((visibility("hidden"))) float eyes(int unit)
+{
+    for (int i = 0; i < 4; i++) if (unit != -1 && g_own[i][0] == unit && g_eyes[i].scale > 0.0f) return g_eyes[i].scale;
+    return g_pad->fp_scale;
+}
+/* The gun is drawn with a part of the view (hook_held, cap.s). Its camera is inside the view of the player it is for. */
+__attribute__((visibility("hidden"))) float held(const char *camera, float part)
+{
+    enum { CAMERA = 0x6b8, FROM = 0x298, USER = 0x2a04 };
+    const char *const view = camera - CAMERA;
+    if (*(const char *const *)(camera + FROM) != view + 8) return part;
+    const u32 user = *(const u32 *)(view + USER);
+    if (user > 3) return part;
+    g_eyes[user].drawn = part;
+    return g_eyes[user].gun > 0.0f ? part * g_eyes[user].gun : part;
 }
 static void sprint(char *user, u32 player, int unit, const char *u, int seat)
 {
@@ -2280,7 +2341,7 @@ static void sprint(char *user, u32 player, int unit, const char *u, int seat)
     state[player].seen = time;
     dt = dt > 0.0f && dt < 0.1f ? dt : 0.0f;
     const float want = mode && mode != 2 && state[player].unit && state[player].on ? 1.0f : 0.0f, step = dt * (want > 0.0f ? 5.0f : 8.0f); /* up again faster: shooting brings it up */
-    if (wide == want && !(wide > 0.0f)) { if (!player) see(0.0f); return; }
+    if (wide == want && !(wide > 0.0f)) { see(player, 0.0f); return; }
     wide = wide < want ? (wide + step < want ? wide + step : want) : (wide - step > want ? wide - step : want);
     state[player].wide = wide;
     const float ease = wide * wide * (3.0f - 2.0f * wide);
@@ -2289,7 +2350,7 @@ static void sprint(char *user, u32 player, int unit, const char *u, int seat)
     g_bob[player].more = (SPRINT_BOB - 1.0f) * ease;
     g_bob[player].low = ease;
     g_pace[player] = 1.0f + (SPRINT_PACE - 1.0f) * ease;
-    if (!player) see(ease);
+    see(player, ease);
 }
 /* Each tick, before it works out the speed, the game turns a character's stick input toward where the body faces and clears its
  * vertical part, which is the "up" signal. hook_clear (cap.s) sees it just before that, on every machine alike, and keeps here
@@ -2487,7 +2548,7 @@ __attribute__((visibility("hidden"))) void limit_fire(char *user, int time, u32 
     u32 *flags = (u32 *)(user + 4);
     int *phase = &state[player].phase;
     const int unit = *(int *)user;
-    if (unit == -1) { grow(player, 0.0f); for (int i = 0; i < 5; i++) g_own[player][i] = -1; *phase = UP; g_hand[player] = -1; g_kind[player] = -1; light_button(player, time, flags, -1, 0, 0, 0); sights(user, player, -1, 0, -1, -1, 0, -1); if (!player) see(0.0f); return; }
+    if (unit == -1) { grow(player, 0.0f); for (int i = 0; i < 5; i++) g_own[player][i] = -1; *phase = UP; g_hand[player] = -1; g_kind[player] = -1; light_button(player, time, flags, -1, 0, 0, 0); sights(user, player, -1, 0, -1, -1, 0, -1); see(player, 0.0f); return; }
     const char *const *globals = ((const char *const *(*)(void *))(g_base + 0x122f41c))(g_base + 0x12d5f90);
     const char *headers = *globals ? *(const char *const *)(*globals + 0x48) : 0;
     const char *u = headers && *(const u32 *)(headers + (u64)(unit & 0xffff) * 16 + 12) ? object_memory(headers, unit) : 0;
@@ -2523,7 +2584,7 @@ __attribute__((visibility("hidden"))) void limit_fire(char *user, int time, u32 
     *(float *)(user + 0x1c) = 0.0f;
 }
 extern void hook_cap(void), hook_loop(void), hook_tab(void), hook_fire(void), hook_mix(void), hook_simple(void), hook_speed(void), hook_delay(void), hook_clear(void), hook_bob(void);
-extern void hook_settle(void), hook_pose(void), hook_reticle(void), hook_shot(void), hook_spread(void), hook_born(void), hook_unlock(void), hook_dress(void), hook_name(void), hook_next(void), hook_sway(void), hook_first(void), hook_team(void), hook_keep(void), hook_gpu(void), hook_due(void), hook_ready(void), hook_felt(void); /* from more.s */
+extern void hook_settle(void), hook_pose(void), hook_reticle(void), hook_shot(void), hook_spread(void), hook_born(void), hook_unlock(void), hook_dress(void), hook_name(void), hook_next(void), hook_sway(void), hook_first(void), hook_team(void), hook_keep(void), hook_gpu(void), hook_due(void), hook_ready(void), hook_felt(void), hook_eyes(void), hook_held(void); /* from more.s */
 static int original_count(int category) { return ((int (*)(int))ORIG(0))(category); }
 static int hook_count(int category)
 {
@@ -2539,7 +2600,7 @@ static int own_row(int category, int index)
     return -1;
 }
 /* One step up or down. Lists wrap when `wrap`; returns whether the value changed. */
-static int missing(int row) { return row == DEVICE ? !g_motor : row == RUMBLE && g_usb < 0; } /* nothing there to set */
+static int missing(int row) { return row == DEVICE ? !g_motor : row == RUMBLE && g_usb < 0 && !g_moving; } /* nothing there to set */
 static int step_row(int r, int step, int wrap)
 {
     if (missing(r)) return 0;
@@ -2972,10 +3033,381 @@ static int main_text(void *screen, int id, unsigned short *out)
     const char *text = "EXIT GAME";
     for (int i = 0; ; i++) { out[i] = (u8)text[i]; if (!text[i]) return 1; }
 }
+/* ---- the player's name ----
+ * It is the name of a profile, and the port's own Guide is where profiles are. What the Guide lacks is added to it here: Change Name,
+ * on the page where a player chooses a profile, and starting with the profile used last instead of with Player 1. The new name goes
+ * into the port's own list of profiles, so that the Guide, the game and the other players all have it from there. A profile's saves
+ * and settings go by its number, which stays. The list is made anew at every start: ours has the names, by number, in a file. */
+enum { ID_TIP = 0x72110000, ID_TIP_HINT, ID_GUIDE = 0x72110004, NAME_ROOM = 16, PENDING = 997, PROFILES = 0x468e438, PROFILES_MOST = 64, PLAYERS = 4,
+       GUIDE = 0x1357a90, GUIDE_SIGNIN = 2, GUIDE_RESUME = 1, GUIDE_MOST = 96, GUIDE_ITEM = 0x128, RENAME = 0x52454e41 };
+typedef struct { char name[NAME_ROOM]; u64 number; } profile_t;
+typedef struct { int kind, pad; u64 profile, sponsor, guest, serial; } player_t;
+static struct { int count, asked; u64 last; profile_t of[PROFILES_MOST]; } g_names;
+static int (*g_signed_in)(u32 user, u32 flags, char *info);
+static unsigned short g_typed[NAME_ROOM];
+static struct { volatile u64 result; u64 more[7]; } g_typing; /* an XOVERLAPPED */
+static struct { volatile int wanted, open; int player, pane, back, taken; } g_rename; /* players and panes from 1 */
+static profile_t *profiles(void) { return (profile_t *)(g_base + PROFILES + 0x10); }
+static u64 profile_count(void) { const u64 n = *(const volatile u64 *)(g_base + PROFILES + 0x610); return n < PROFILES_MOST ? n : PROFILES_MOST; }
+static player_t *players(void) { return (player_t *)(g_base + PROFILES + 0xbd8); }
+static void profiles_lock(void) { while (__atomic_test_and_set(g_base + PROFILES + 8, __ATOMIC_ACQUIRE)) __asm__ volatile("yield"); }
+static void profiles_unlock(void) { __atomic_clear(g_base + PROFILES + 8, __ATOMIC_RELEASE); }
+static profile_t *profile_of(int player) /* 0: nobody there, or a guest */
+{
+    const player_t *const p = &players()[player];
+    return *(const volatile u64 *)(g_base + PROFILES) == 2 && p->kind == 1 && p->profile < profile_count() ? &profiles()[p->profile] : 0;
+}
+static int same_name(const char *a, const char *b) { int i = 0; while (i < NAME_ROOM - 1 && a[i] && lower(a[i]) == lower(b[i])) i++; return lower(a[i]) == lower(b[i]); }
+static int name_put(char *out, const unsigned short *in) /* letters, digits and single spaces; its length */
+{
+    int n = 0;
+    for (int i = 0; i < NAME_ROOM - 1 && in[i]; i++) {
+        const unsigned short c = in[i];
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c == ' ' && n && out[n - 1] != ' ')) out[n++] = (char)c;
+    }
+    while (n && out[n - 1] == ' ') n--;
+    for (int i = n; i < NAME_ROOM; i++) out[i] = 0;
+    return n;
+}
+static void name_file(char *out, u64 cap, const char *more) { out[0] = 0; put(out, cap, g_file); put(out, cap, ".names"); put(out, cap, more); }
+static void name_keep(u64 number, const char *name)
+{
+    int i = 0;
+    while (i < g_names.count && g_names.of[i].number != number) i++;
+    if (i == PROFILES_MOST) return;
+    if (i == g_names.count) g_names.count++;
+    g_names.of[i].number = number;
+    for (int k = 0; k < NAME_ROOM; k++) g_names.of[i].name[k] = name[k];
+}
+/* a line for each: its number in 16 digits, a space, the name; "last" with the number of the profile used last; "asked" */
+static void names_load(void)
+{
+    static char text[4096];
+    char file[540];
+    name_file(file, sizeof file, "");
+    const int fd = open(file, 0);
+    if (fd < 0) return;
+    const long n = pread(fd, text, sizeof text - 1, 0);
+    close(fd);
+    for (long at = 0; at < n; at++) {
+        const long line = at;
+        while (at < n && text[at] != '\n') at++;
+        const long size = at - line;
+        const char *const l = text + line;
+        if (size == 5 && l[0] == 'a') { g_names.asked = 1; continue; }
+        const int last = size == 21 && l[0] == 'l';
+        if (!last && size < 18) continue;
+        u64 number = 0;
+        int ok = 1;
+        for (int i = 0; i < 16; i++) { const int c = l[(last ? 5 : 0) + i], d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; if (d < 0) ok = 0; else number = number << 4 | (u64)d; }
+        if (!ok) continue;
+        if (last) { g_names.last = number; continue; }
+        unsigned short wide[NAME_ROOM] = { 0 };
+        char name[NAME_ROOM];
+        for (long i = 0; i < size - 17 && i < NAME_ROOM - 1; i++) wide[i] = (u8)l[17 + i];
+        if (name_put(name, wide)) name_keep(number, name);
+    }
+}
+static void names_save(void)
+{
+    static char text[4096];
+    char file[540], fresh[540];
+    long n = 0;
+    for (int i = -1; i < g_names.count; i++) {
+        const u64 number = i < 0 ? g_names.last : g_names.of[i].number;
+        if (!number) continue;
+        if (i < 0) for (const char *w = "last "; *w; w++) text[n++] = *w;
+        for (int k = 60; k >= 0; k -= 4) text[n++] = "0123456789abcdef"[number >> k & 15];
+        if (i >= 0) { text[n++] = ' '; for (const char *w = g_names.of[i].name; *w; w++) text[n++] = *w; }
+        text[n++] = '\n';
+    }
+    if (g_names.asked) for (const char *w = "asked\n"; *w; w++) text[n++] = *w;
+    name_file(file, sizeof file, ""); name_file(fresh, sizeof fresh, ".new");
+    const int fd = open(fresh, 01 | 0100 | 01000, 0600); /* O_WRONLY | O_CREAT | O_TRUNC */
+    if (fd < 0) return;
+    const int ok = write(fd, text, (u64)n) == n;
+    if (close(fd) == 0 && ok) rename(fresh, file);
+}
+/* In place of the port's last step in making its list, before anyone has seen it. */
+static void profiles_made(void)
+{
+    profile_t *const all = profiles();
+    for (int i = 0; i < g_names.count; i++) for (u64 k = 0; k < profile_count(); k++) if (all[k].number == g_names.of[i].number) for (int c = 0; c < NAME_ROOM; c++) all[k].name[c] = g_names.of[i].name[c];
+    /* the port leaves out a made profile with the name of one of its own four, which may have another by now */
+    const profile_t *const made = (const profile_t *)(g_base + PROFILES + 0x620);
+    u64 count = profile_count();
+    for (u64 i = 0; i < *(const u64 *)(g_base + PROFILES + 0xbc0) && i < 60 && count < PROFILES_MOST; i++) {
+        u64 k = 0;
+        while (k < count && all[k].number != made[i].number && !same_name(all[k].name, made[i].name)) k++;
+        if (k == count) { all[count++] = made[i]; *(volatile u64 *)(g_base + PROFILES + 0x610) = count; }
+    }
+    player_t *const p = players();
+    for (u64 k = 0; g_names.last && p->kind == 1 && k < count; k++) {
+        if (all[k].number != g_names.last) continue;
+        int free = 1;
+        for (int i = 1; i < PLAYERS; i++) if (p[i].kind == 1 && p[i].profile == k) free = 0;
+        if (free) p->profile = k;
+        break;
+    }
+}
+/* The port's online service keeps a profile's account in a file named after the profile: it goes along. */
+static void account_moves(const char *from, const char *to)
+{
+    static const char *const old = "http://slopboxlive.com"; /* the port still reads what it made for this one */
+    void (*const path)(const char *, const char *, char *) = (void *)(g_base + 0x115dad8);
+    for (int i = 0; i < 2; i++) {
+        char a[1024], b[1024], aside[1040];
+        const char *const server = i ? old : g_base + 0x45c5c98;
+        if (!server[0]) continue;
+        path(from, server, a); path(to, server, b);
+        if (!a[0] || !b[0] || same_name(from, to)) continue;
+        const int is = open(a, 0);
+        if (is < 0) continue;
+        close(is);
+        aside[0] = 0; put(aside, sizeof aside, b); put(aside, sizeof aside, ".old");
+        rename(b, aside); /* there is none, but for one left by a profile of long ago */
+        rename(a, b);
+    }
+}
+static int on_live(int player) { return ((int (*)(u64))(g_base + 0x118d108))((u64)player); }
+static int name_change(int player, const char *name) /* 0: another profile has that one */
+{
+    char was[NAME_ROOM] = { 0 };
+    int ok = 0;
+    profiles_lock();
+    profile_t *const mine = profile_of(player);
+    if (mine) {
+        ok = 1;
+        for (u64 k = 0; k < profile_count(); k++) if (&profiles()[k] != mine && same_name(profiles()[k].name, name)) ok = 0;
+        if (ok) { for (int i = 0; i < NAME_ROOM; i++) { was[i] = mine->name[i]; mine->name[i] = name[i]; } name_keep(mine->number, name); }
+    }
+    profiles_unlock();
+    if (!mine) return 1;
+    if (ok) { account_moves(was, name); names_save(); }
+    return ok;
+}
+static int guide_showing(void) { return *(const volatile int *)(g_base + GUIDE + 0xc) != 0; }
+static void open_guide(int controller);
+/* The port's own keyboard on the screen, which the Guide has too. */
+static void name_ask(void)
+{
+    static const unsigned short change[] = u"Change Name", first[] = u"Your Name",
+        rule[] = u"Up to 15 letters, numbers and spaces. Your saves and progress stay as they are.",
+        call[] = u"What should other players call you? You can change it later in the Guide (Y in the main menu).",
+        taken[] = u"Another profile on this device has that name. Up to 15 letters, numbers and spaces.";
+    const profile_t *const mine = profile_of(g_rename.player - 1);
+    if (!mine) { g_rename.wanted = 0; return; }
+    unsigned short now[NAME_ROOM];
+    int usual = 1;
+    for (int i = 0; i < NAME_ROOM; i++) { now[i] = (u8)mine->name[i]; g_typed[i] = 0; if (i < 7 && mine->name[i] != "Player "[i]) usual = 0; }
+    for (int i = 0; i < 7; i++) g_typing.more[i] = 0;
+    g_typing.result = PENDING;
+    int (*const keyboard)(u32, u32, const void *, const void *, const void *, void *, u32, void *) = *(void **)(g_base + 0x127ad90);
+    /* with "Player 1" the first letter typed replaces it all */
+    if (keyboard((u32)(g_rename.pane - 1), usual ? 0x10000000 : 0, now, g_rename.back ? change : first, g_rename.taken ? taken : g_rename.back ? rule : call, g_typed, NAME_ROOM, &g_typing) != PENDING) return; /* again with the next frame */
+    g_rename.wanted = 0; g_rename.open = 1;
+    if (!g_rename.back && !g_names.asked) { g_names.asked = 1; names_save(); }
+}
+static void name_typed(void)
+{
+    if (__atomic_load_n(&g_typing.result, __ATOMIC_ACQUIRE) == PENDING) return;
+    g_rename.open = 0;
+    char name[NAME_ROOM];
+    if (!g_typing.result && name_put(name, g_typed) && !name_change(g_rename.player - 1, name)) { g_rename.taken = 1; g_rename.wanted = 1; return; }
+    if (g_rename.back) open_guide(g_rename.pane - 1); /* to where it was asked for; B: as it was */
+}
+/* Whether others can be in the lobby: its session is there, and for the network or the online service. */
+static int with_others(void)
+{
+    const char *const map = g_base + 0x142ab04, *const menu = "mainmenu", *const net = g_base + 0x12be7a0;
+    for (int i = 0; i < 9; i++) if (map[i] != menu[i]) return 0;
+    const char *const session = *(const char *const *)(net + 0xa8);
+    if (net[0] != 1 || !session) return 0;
+    const int state = *(const int *)(session + 0x68718);
+    return state >= 4 && state < 10 && *(const int *)(session + 0x28) > 0;
+}
+/* With every frame, on the game's thread. */
+static void names_tick(void)
+{
+    static int lobby;
+    if (g_rename.open) name_typed();
+    if (g_rename.wanted) { if (!guide_showing()) name_ask(); return; }
+    if (g_rename.open) return;
+    const profile_t *const mine = profile_of(0);
+    if (!mine) { lobby = 0; return; }
+    if (mine->number != g_names.last) { g_names.last = mine->number; names_save(); }
+    /* once: whoever is still Player 1 in a lobby that others can be in. A second for the lobby to be there. */
+    lobby = !g_names.asked && !guide_showing() && same_name(mine->name, "Player 1") && with_others() ? lobby + 1 : 0;
+    if (lobby < 60 || on_live(0)) return;
+    lobby = 0;
+    g_rename.player = g_rename.pane = 1; g_rename.back = g_rename.taken = 0; g_rename.wanted = 1;
+}
+/* The Guide's page where a player chooses a profile: Change Name goes before the last item, Sign Out. To the Guide it is one more
+ * Resume Game: choosing it closes the Guide, and then the keyboard comes. */
+static int guide_items(int pane, const int *level, char *items)
+{
+    int n = ((int (*)(int, const int *, char *))(g_base + 0x118d64c))(pane, level, items);
+    if (level[0] != GUIDE_SIGNIN || *(const int *)(g_base + GUIDE + 0x68) == 1 || n < 1 || n >= GUIDE_MOST || pane < 0 || pane >= PLAYERS) return n;
+    const int slot = *(const int *)(g_base + GUIDE + 0x6e0 + 0x5a8 * pane + 0x3b0), player = slot >= 0 && slot < PLAYERS ? slot : pane;
+    const profile_t *const mine = profile_of(player);
+    if (!mine) return n;
+    char *const item = items + GUIDE_ITEM * (n - 1);
+    for (int i = 0; i < GUIDE_ITEM; i++) { item[GUIDE_ITEM + i] = item[i]; item[i] = 0; }
+    *(int *)item = GUIDE_RESUME; *(u64 *)(item + 8) = RENAME + (u64)player;
+    put(item + 0x14, 64, "Change Name"); put(item + 0x54, 64, mine->name);
+    *(int *)(item + 0x94) = !on_live(player);
+    *(const char **)(item + 0xa0) = "Online you have the name of your SlopBox Live account.";
+    put(item + 0xa8, 128, "Your saves and progress stay as they are.");
+    return n + 1;
+}
+static int guide_chosen(int pane, const int *level, char *items)
+{
+    const int n = guide_items(pane, level, items), at = level[2];
+    if (at < 0 || at >= n) return n;
+    const char *const item = items + GUIDE_ITEM * at;
+    const u64 player = *(const u64 *)(item + 8) - RENAME;
+    if (*(const int *)item == GUIDE_RESUME && player < PLAYERS && *(const int *)(item + 0x94)) {
+        g_rename.player = (int)player + 1; g_rename.pane = pane + 1; g_rename.back = 1; g_rename.taken = 0; g_rename.wanted = 1;
+    }
+    return n;
+}
+/* ---- the notification shade ----
+ * The port stops the whole game while another window is on top of it: the notification shade, a volume panel, a question of ours.
+ * With others in the game they all wait for this player, and are thrown out after ten seconds. So it goes on now, but for a game
+ * that is played on this device alone, which that pauses. Whatever is held down is let go of either way. Leaving the game for
+ * another app still stops it: there is no screen to draw to then. */
+static const char *volatile g_game; /* the game's own account of the one being played; only its thread can look it up */
+static void game_found(void)
+{
+    if (!g_game) g_game = *((const char **(*)(void *))(g_base + 0x122f41c))(g_base + 0x128d2b0);
+}
+static int played_alone(void)
+{
+    const char *const map = g_base + 0x142ab04, *const menu = "mainmenu"; /* there others may be in the lobby */
+    int i = 0;
+    while (i < 9 && map[i] == menu[i]) i++;
+    return i < 9 && map[0] && g_game && g_game[0x14] == 1; /* 1: local, 2 to 5: with other devices */
+}
+static void window_focus(int focused)
+{
+    if (focused || played_alone()) { ((void (*)(int))(g_base + 0x117ded0))(focused); return; }
+    void *const input = g_base + 0x46226d8;
+    ((int (*)(void *))(g_base + 0x1234d50))(input);
+    ((void (*)(void))(g_base + 0x1118124))();
+    ((int (*)(void *))(g_base + 0x1234da0))(input);
+    ((void (*)(void))(g_base + 0x116ac8c))();
+}
+/* ---- a solo game is for one ----
+ * The port starts everybody who is signed in from "Resume Solo Game", in split screen, and nobody from "Start Solo Game" but one alone.
+ * Here both are for whoever chooses them: to the game the other controllers are signed out for as long as that game goes on. Their
+ * profiles stay where they are in the Guide. It is chosen once the game has let the others go, a few frames later. */
+enum { NOT_THERE = (int)0x80070525, CONTROLLERS = 0x14a14e0, CONTROLLER = 0x9f0, START_SOLO = 0x100f5, RESUME_SOLO = 0x100f6 };
+enum { NOBODY, WAITING, STARTING, PLAYING };
+static u32 (*g_sign_state)(u32 user);
+static struct { volatile int phase, pad, choice; volatile double since; long message[8]; } g_alone;
+static volatile int g_only = -1; /* while a player's own saved game is looked for */
+static int held_back(u32 user) { return user < 4 && (g_only >= 0 ? (int)user != g_only : g_alone.phase != NOBODY && (int)user != g_alone.pad); }
+static char *controller_of(int pad) { return g_base + CONTROLLERS + CONTROLLER * (u64)(u32)pad; }
+static int is_playing(int pad) { char *const c = controller_of(pad); return ((int (*)(void *))(g_base + 0x9b9674))(c) & 1 || *(const unsigned short *)c & 4; }
+static int in_menus(void) { return g_game && *(const int *)(g_game + 0x10) == 3; }
+static int has_squad(void)
+{
+    const char *const net = g_base + 0x12be7a0, *const squad = *(const char *const *)(net + 0xa8);
+    return *net == 1 && squad && (u32)(*(const int *)(squad + 0x68718) - 4) < 7;
+}
+/* Everybody is back as soon as the game is over: a second after the menus are there again. */
+static void alone_tick(void)
+{
+    if (g_alone.phase == WAITING && now() - g_alone.since > 6.0) g_alone.phase = NOBODY; /* the menu is gone */
+    if (g_alone.phase != STARTING && g_alone.phase != PLAYING) return;
+    if (!in_menus()) { if (g_game && *(const int *)(g_game + 0x10) == 1) g_alone.phase = PLAYING; g_alone.since = now(); }
+    else if (g_alone.phase == PLAYING && now() - g_alone.since > 1.0) g_alone.phase = NOBODY;
+}
+/* Whose saved game there is to go on with, each looked at as if alone. */
+static int solo_save(int pad, void *options)
+{
+    int (*const look)(int, void *) = (int (*)(int, void *))(g_base + 0xa38178);
+    int found = -1;
+    for (int i = 0; i < 4 && found < 0; i++) {
+        if ((pad >= 0 && i != pad) || held_back((u32)i) || !is_playing(i)) continue;
+        g_only = i;
+        if (look(i, options) == i) found = i;
+        g_only = -1;
+    }
+    return found;
+}
+typedef int (*chosen_fn)(void *screen, const char *message, int list, void *item, void *data);
+static chosen_fn g_menu_chosen;
+static int fake_element(void *item) { return 0; }
+static int fake_value(void *data, int element, int column, int *out) { *out = g_alone.choice; return 1; }
+static int menu_chosen(void *screen, const char *message, int list, void *item, void *data)
+{
+    int value = -1;
+    const int pad = *(const int *)(message + 0x14);
+    if (list != 0x10080 || *(const volatile u8 *)(g_base + 0x14c0c74) || *(const volatile float *)(g_base + 0x14c0c70) > 0.0001f || (u32)pad > 3) return g_menu_chosen(screen, message, list, item, data);
+    if (g_alone.phase == WAITING) return 1;
+    const int element = (*(int (**)(void *))(*(char **)item + 0x28))(item);
+    if (!((*(int (**)(void *, int, int, int *))(*(char **)data + 0x68))(data, element, 0x29c, &value) & 1)) value = -1;
+    if (value != START_SOLO && value != RESUME_SOLO) { g_alone.phase = NOBODY; return g_menu_chosen(screen, message, list, item, data); }
+    int others = g_alone.phase != NOBODY && pad != g_alone.pad;
+    for (int i = 0; i < 4; i++) others |= i != pad && is_playing(i);
+    if (!others) return g_menu_chosen(screen, message, list, item, data);
+    if (g_alone.phase == NOBODY && !is_playing(pad)) return 1; /* not signed in itself */
+    for (int i = 0; i < 8; i++) g_alone.message[i] = ((const long *)message)[i];
+    g_alone.choice = value; g_alone.since = now(); g_alone.pad = pad; g_alone.phase = WAITING;
+    return 1;
+}
+/* With every frame of the main menu while it is there; `top`: nothing is over it. */
+static void alone_menu(char *screen, int top)
+{
+    if (g_alone.phase != WAITING && g_alone.phase != STARTING) return;
+    const double time = now();
+    if (g_alone.phase == STARTING) { /* back from the choice of difficulty, or it came to nothing */
+        const int still = !top || has_squad() || *(const volatile u8 *)(g_base + 0x14bd520) || *(const volatile u8 *)(g_base + 0x14c0c74) || *(const volatile float *)(g_base + 0x14c0c70) > 0.0001f;
+        if (still) g_alone.since = time;
+        else if (time - g_alone.since > 1.0) g_alone.phase = NOBODY;
+        return;
+    }
+    int gone = is_playing(g_alone.pad);
+    for (int i = 0; i < 4; i++) {
+        if (i == g_alone.pad) continue;
+        char *const c = controller_of(i);
+        int *const leaving = (int *)(c + 0x9e8); /* since when; the game waits a second in case it was a mistake */
+        const u32 user = *(const unsigned short *)(c + 2);
+        *(unsigned short *)c &= (unsigned short)~4u;
+        if (user < 4 && *(const int *)(*(char *const *)(g_base + 0x1278e88) + 0x188 * (u64)user + 0xb0) == 1) {
+            gone = 0;
+            if (*leaving && ((int (*)(void))*(void **)(g_base + 0x1278558))() - *leaving < 1000) *leaving -= 1001;
+        }
+    }
+    if (time - g_alone.since > 5.0) { g_alone.phase = NOBODY; return; }
+    if (!gone || screen[0x1bbe]) return; /* or it is still looking through its files */
+    static void *kinds[14]; /* a method table each for the two that the menu asks what was chosen */
+    void *item = kinds, *data = kinds;
+    kinds[0x28 / 8] = (void *)fake_element; kinds[0x68 / 8] = (void *)fake_value;
+    if (g_alone.choice == RESUME_SOLO && solo_save(g_alone.pad, 0) < 0) g_alone.choice = START_SOLO; /* the saved game was another's */
+    g_alone.since = time; g_alone.phase = STARTING;
+    g_menu_chosen(screen, (const char *)g_alone.message, 0x10080, &item, &data);
+}
+static int signed_in(u32 user, u32 flags, char *info) /* the game asks for each of the four with every frame */
+{
+    if (user == 0) { game_found(); names_tick(); alone_tick(); }
+    const int is = g_signed_in(user, flags, info);
+    return is >= 0 && held_back(user) ? NOT_THERE : is;
+}
+static u32 sign_state(u32 user) { return held_back(user) ? 0 : g_sign_state(user); }
+static int stand_in(u64 at, u64 usual, void *ours, void **was);
+static int extend_name(void)
+{
+    names_load();
+    if (*(const volatile u64 *)(g_base + PROFILES) == 2) { profiles_lock(); profiles_made(); profiles_unlock(); } /* made already */
+    const int solo = stand_in(0x1278b68, 0x11a189c, (void *)sign_state, (void **)&g_sign_state) && stand_in(0x1251480, 0xa398a0, (void *)menu_chosen, (void **)&g_menu_chosen);
+    if (!solo) __android_log_write(5, "Halo3Tuning", "Solo games are for everybody");
+    return stand_in(0x1278b70, 0x11a1af8, (void *)signed_in, (void **)&g_signed_in);
+}
 /* ---- a last row in Settings itself: Buy Me a Coffee ----
  * The port lists its pages there after the disc's own, then Reset PC Defaults. This one goes after that, and takes from it the panel
  * its text is in. Choosing it only sets a flag; Tuning.java asks before it opens the page. */
-enum { ID_TIP = 0x72110000, ID_TIP_HINT };
 static void *g_tip_menus[5];
 static volatile int g_tip;
 static int tip_count(void *data) { return ((element_fn)g_tip_menus[0])(data) + 1; }
@@ -3015,15 +3447,31 @@ static int extend_settings(void)
 __attribute__((visibility("default"))) u8 Java_io_github_summers_1aaron_halo3_Tuning_tip(void **env, void *cls) { return __atomic_exchange_n(&g_tip, 0, __ATOMIC_ACQ_REL) != 0; }
 typedef int (*message_fn)(void *screen, const char *message);
 static int stand_in(u64 at, u64 usual, void *ours, void **was);
-/* ---- LB and RB go from tab to tab, and Y in Settings shows what is new ----
+/* ---- LB and RB go from tab to tab, Y opens the Guide, and in Settings X shows what is new ----
  * The Start menu's tabs, in the main menu and in every kind of game, get their input through one function. The game goes to the tab
  * beside it when left or right is pressed: a press of LB or RB becomes that, only where it would do so. */
-enum { SETTINGS_TAB = 0x1252800, LB_BUTTON = 5, RB_BUTTON = 4, Y_BUTTON = 3 };
+enum { SETTINGS_TAB = 0x1252800, LB_BUTTON = 5, RB_BUTTON = 4, Y_BUTTON = 3, X_BUTTON = 2, MENU_SCREEN = 0x1251330 };
 static message_fn g_tab_input;
 static int (*g_key_text)(void *, int, unsigned short *);
 static volatile int g_news;
 static char *screen_of(void *widget) { return ((char *(*)(void *))(g_base + 0x9c8e74))(widget); }
+/* What the Xbox button does, which hardly any Android device has: the port's own Guide (profiles, friends, lobby codes, the online service). */
+static void open_guide(int controller) { ((void (*)(u64))(g_base + 0x1184834))(controller >= 0 && controller < 4 ? (u64)controller : 0); }
+static int is_main_menu(const char *screen) { return screen && *(const char *const *)screen == g_base + MENU_SCREEN; }
+static const u32 k_tabs[6] = { 0x124f420, 0x12514c0, 0x1251660, 0x1251800, 0x12519a0, SETTINGS_TAB };
+static int is_tab(const char *screen) { for (int i = 0; screen && i < 6; i++) if (*(const char *const *)screen == g_base + k_tabs[i]) return 1; return 0; }
 static int is_settings(const char *screen) { return screen && *(const char *const *)screen == g_base + SETTINGS_TAB; }
+/* the lobbies: matchmaking, campaign, custom games, Forge, Theater */
+static const struct { u32 table, input; } k_lobbies[5] = { { 0x12549c0, 0xa55c1c }, { 0x1254ba0, 0xa54b04 }, { 0x1254d80, 0xa55860 }, { 0x1254f60, 0xa53268 }, { 0x1255140, 0xa5090c } };
+static int lobby(const char *screen) { for (int i = 0; screen && i < 5; i++) if (*(const char *const *)screen == g_base + k_lobbies[i].table) return i; return -1; }
+/* Y there was friends, only for a player signed in online; they are in the Guide too */
+static int lobby_input(void *screen, const char *message)
+{
+    const int which = lobby(screen);
+    if (which < 0) return 0;
+    if (*(const int *)(message + 0x20) == 13 && *(const int *)(message + 0x24) == Y_BUTTON && !*(const volatile u8 *)(g_base + 0x14c0c74)) { open_guide(*(const int *)(message + 0x14)); return 1; }
+    return ((message_fn)(g_base + k_lobbies[which].input))(screen, message);
+}
 static int tab_input(void *screen, const char *message)
 {
     int *const type = (int *)(message + 0x20), *const key = (int *)(message + 0x24);
@@ -3033,26 +3481,43 @@ static int tab_input(void *screen, const char *message)
             const int left = *key == LB_BUTTON;
             *type = left ? 2 : 4; *key = left ? 10 : 11;
         }
-    } else if (*type == 13 && *key == Y_BUTTON && is_settings(screen)) { g_news = 1; return 1; }
+    } else if (*type == 13 && *key == X_BUTTON && is_settings(screen)) { g_news = 1; return 1; }
+    else if (*type == 13 && *key == Y_BUTTON && is_tab(screen)) { open_guide(*(const int *)(message + 0x14)); return 1; }
     return g_tab_input(screen, message);
 }
 static int key_text(void *keys, int id, unsigned short *out) /* the bottom line: "A Select   B Back" */
 {
+    if (id == ID_GUIDE) { out[0] = k_bt_sign[B_Y]; bt_put(out, 1, " Guide"); return 1; }
     const int is = g_key_text(keys, id, out);
-    if (!(is & 1) || !is_settings(screen_of(keys))) return is;
+    if (!(is & 1)) return is;
+    const char *const screen = screen_of(keys);
     int n = 0;
+    if (is_main_menu(screen)) { /* once signed in online the game has Y for friends there, who are in the Guide too */
+        while (n < 200 && out[n] && out[n] != k_bt_sign[B_Y]) n++;
+        if (n < 200 && out[n]) { while (n && out[n - 1] == ' ') n--; out[n] = 0; }
+        return is;
+    }
+    if (lobby(screen) >= 0) { /* its bottom line is the one with B; Y Friends in it becomes Y Guide */
+        int b = 0, y = -1;
+        for (; n < 200 && out[n]; n++) { if (out[n] == k_bt_sign[B_B]) b = 1; if (out[n] == k_bt_sign[B_Y] && y < 0) y = n; }
+        if (!b || n >= 200) return is;
+        if (y >= 0) n = y; else n = bt_put(out, n, "   ");
+        out[n++] = k_bt_sign[B_Y]; bt_put(out, n, " Guide");
+        return is;
+    }
+    if (!is_tab(screen)) return is;
     while (n < 200 && out[n]) n++;
     if (!n || n >= 200) return is;
-    n = bt_put(out, n, "   "); out[n++] = k_bt_sign[B_Y]; bt_put(out, n, " What's New");
+    n = bt_put(out, n, "   "); if (is_settings(screen)) { out[n++] = k_bt_sign[B_X]; n = bt_put(out, n, " What's New   "); } out[n++] = k_bt_sign[B_Y]; bt_put(out, n, " Guide");
     return is;
 }
 static int extend_tabs(void)
 {
-    static const u32 tabs[6] = { 0x124f420, 0x12514c0, 0x1251660, 0x1251800, 0x12519a0, SETTINGS_TAB };
     void *was = 0;
     int all = stand_in(0x124bf98, 0x9be278, (void *)key_text, (void **)&g_key_text);
     g_tab_input = (message_fn)(g_base + 0xa90c18);
-    for (int i = 0; i < 6; i++) all &= stand_in(tabs[i] + 0x158, 0xa90c18, (void *)tab_input, &was);
+    for (int i = 0; i < 6; i++) all &= stand_in(k_tabs[i] + 0x158, 0xa90c18, (void *)tab_input, &was);
+    for (int i = 0; i < 5; i++) all &= stand_in(k_lobbies[i].table + 0x158, k_lobbies[i].input, (void *)lobby_input, &was);
     return all;
 }
 __attribute__((visibility("default"))) u8 Java_io_github_summers_1aaron_halo3_Tuning_fresh(void **env, void *cls) { return __atomic_exchange_n(&g_news, 0, __ATOMIC_ACQ_REL) != 0; }
@@ -3291,9 +3756,32 @@ static int ask(void *screen, int controller)
     g_asked = now();
     return 1;
 }
+/* "Y Guide" at the right end of the menu's bottom line: a copy of the words there, which end at the box's edge instead. The game
+ * makes that line anew as the player goes online or offline. */
+static void menu_guide(char *screen)
+{
+    enum { LEFT = 8, RIGHT = 0x10, EDGE = 378, EDGE_SQUARE = 210 };
+    const u32 at = *(const u32 *)(screen + 0x1ac);
+    if (*(const int *)(screen + 0x1a8) < 1 || !at) return;
+    const char *const line = tag_get(*(const u32 *)(tag_memory(at) + 0xc) & 0xffff);
+    if (!line || *(const int *)(line + 0x3c) < 1 || !*(const u32 *)(line + 0x40)) return;
+    EACH(keys, screen) if (*(const int *)(keys + 8) == KEYS) {
+        int words = 0, ours = 0;
+        EACH(w, keys) if (*(const int *)(w + 8) == TEXT) { if (words++) ours = 1; }
+        if (words != 1 || ours) continue;
+        int block[WORDS / 4];
+        memcpy(block, tag_memory(*(const u32 *)(line + 0x40)), WORDS);
+        block[0x10 / 4] = (block[0x10 / 4] & ~LEFT) | RIGHT;
+        block[WORDS_ID / 4] = ID_GUIDE;
+        short *const place = (short *)((char *)block + WORDS_AT); /* top, left, bottom, right; and for a square screen */
+        place[3] = EDGE; place[7] = EDGE_SQUARE;
+        ((char *(*)(void *, const void *))(g_base + 0x9ca4f4))(keys, block);
+    }
+}
 static int menu_input(void *screen, const char *message)
 {
     const int button = *(const int *)(message + 0x24);
+    if (*(const int *)(message + 0x20) == BUTTON && button == Y_BUTTON && !*(const volatile u8 *)(g_base + 0x14c0c74) && *(const volatile float *)(g_base + 0x14c0c70) <= 0.0001f) { open_guide(*(const int *)(message + 0x14)); return 1; }
     if (*(const int *)(message + 0x20) == BUTTON && (button == B_BUTTON || button == BACK_BUTTON) && ask(screen, *(const int *)(message + 0x14))) return 1;
     return ((message_fn)g_exit_menus[0])(screen, message);
 }
@@ -3314,6 +3802,8 @@ static void menu_update(void *screen, u32 time)
         if (g_back) ask(screen, 0);
     }
     g_back = 0;
+    menu_guide(screen);
+    alone_menu(screen, on_top(screen));
     ((void (*)(void *, u32))g_exit_menus[2])(screen, time);
 }
 static int dialog_text(void *screen, int id, unsigned short *out)
@@ -3428,6 +3918,9 @@ __attribute__((visibility("default"))) u8 Java_io_github_summers_1aaron_halo3_Us
 {
     return g_base && usb_says(buttons, triggers, left, right);
 }
+__attribute__((visibility("default"))) int Java_io_github_summers_1aaron_halo3_Pads_seated(void **env, void *cls, int seat) { return g_base ? pad_seated(seat) : 0; }
+__attribute__((visibility("default"))) int Java_io_github_summers_1aaron_halo3_Pads_stir(void **env, void *cls, int seat) { return g_base ? pad_motors(seat) : 0; }
+__attribute__((visibility("default"))) void Java_io_github_summers_1aaron_halo3_Pads_moved(void **env, void *cls, int seats, int apart) { g_moving = seats & 15; g_apart = seats & apart & 15; }
 __attribute__((visibility("default"))) int Java_io_github_summers_1aaron_halo3_UsbPad_motors(void **env, void *cls) { return g_base ? usb_motors() : 0; }
 #include "sync.h"
 #include "late.h"
@@ -3672,7 +4165,7 @@ int Java_io_github_summers_1aaron_halo3_Tuning_apply(void **env, void *cls, void
     g_hooks[0] = hook_count; g_hooks[1] = hook_read; g_hooks[2] = hook_change; g_hooks[3] = hook_loop; g_hooks[4] = hook_cap; g_hooks[5] = hook_tab; g_hooks[6] = hook_fire; g_hooks[7] = hook_mix; g_hooks[8] = hook_simple; g_hooks[9] = hook_speed; g_hooks[10] = hook_delay; g_hooks[11] = hook_clear; g_hooks[12] = hook_bob;
     g_hooks[13] = hook_settle; g_hooks[14] = hook_pose; g_hooks[15] = hook_reticle; g_hooks[16] = hook_shot; g_hooks[17] = hook_spread; g_hooks[18] = hook_born; g_hooks[19] = rumbled; g_hooks[20] = hook_unlock; g_hooks[21] = hook_dress;
     g_next = g_base + 0xf96a24;
-    g_hooks[22] = bots_text; g_hooks[23] = bots_setting; g_hooks[24] = bots_choice; g_hooks[25] = bots_set; g_hooks[26] = hook_name; g_hooks[27] = hook_next; g_hooks[28] = hook_sway; g_hooks[29] = hook_first; g_hooks[30] = hook_team; g_hooks[31] = hook_keep; g_hooks[32] = sync_limit; g_hooks[33] = hook_gpu; g_hooks[34] = hook_due; g_hooks[35] = hook_ready; g_hooks[36] = hook_felt; g_hooks[37] = (void *)aim_help;
+    g_hooks[22] = bots_text; g_hooks[23] = bots_setting; g_hooks[24] = bots_choice; g_hooks[25] = bots_set; g_hooks[26] = hook_name; g_hooks[27] = hook_next; g_hooks[28] = hook_sway; g_hooks[29] = hook_first; g_hooks[30] = hook_team; g_hooks[31] = hook_keep; g_hooks[32] = sync_limit; g_hooks[33] = hook_gpu; g_hooks[34] = hook_due; g_hooks[35] = hook_ready; g_hooks[36] = hook_felt; g_hooks[37] = (void *)aim_help; g_hooks[38] = (void *)window_focus; g_hooks[39] = (void *)profiles_made; g_hooks[40] = (void *)guide_items; g_hooks[41] = (void *)guide_chosen; g_hooks[42] = hook_eyes; g_hooks[43] = hook_held; g_hooks[44] = (void *)whose; g_hooks[45] = (void *)solo_save;
     __atomic_store_n(&g_pad->hooks, (void *const *)g_hooks, __ATOMIC_RELEASE);
     extend_input();
     if (!extend_hud()) __android_log_write(5, "Halo3Tuning", "No soft edges while aiming");
@@ -3682,6 +4175,7 @@ int Java_io_github_summers_1aaron_halo3_Tuning_apply(void **env, void *cls, void
     if (!extend_rears()) __android_log_write(5, "Halo3Tuning", "Only the usual buttons");
     if (!extend_layouts()) __android_log_write(5, "Halo3Tuning", "No layouts of the player's own");
     if (!extend_tabs()) __android_log_write(5, "Halo3Tuning", "No LB and RB for the tabs, or no Y in Settings");
+    if (!extend_name()) __android_log_write(5, "Halo3Tuning", "No names for profiles");
     if (!extend_settings()) __android_log_write(5, "Halo3Tuning", "No last row in Settings");
     if (!extend_controls()) { __android_log_write(5, "Halo3Tuning", "Game Controls rows not added"); return 4; }
     return 0;

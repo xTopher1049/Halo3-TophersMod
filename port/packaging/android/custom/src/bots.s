@@ -13,7 +13,7 @@
 1: \first
  b \back
 .endm
-.globl start, bots_name, bots_next, bots_sway, bots_first, bots_team, bots_keep, bots_rate, bots_gpu, bots_due, bots_ready, bots_felt, bots_help
+.globl start, bots_name, bots_next, bots_sway, bots_first, bots_team, bots_keep, bots_rate, bots_gpu, bots_due, bots_ready, bots_felt, bots_help, bots_focus, bots_profiles, bots_items, bots_chosen, bots_four, bots_whose, bots_solo
 start:
  hook 22, a_f945e4, sub sp, sp, #0x160
  hook 23, a_f95434, str x30, [sp, #-0x40]!
@@ -77,3 +77,39 @@ bots_felt:
  // In place of two calls of 0x88d798 (0x88e06c, where a shot goes, and 0x88ebfc, the stick and the reticle's color): how far aim assist reaches.
 bots_help: go 37, 1f
 1: b a_88d798
+ // In place of a jump to 0x117ded0 (0x1169c44): w0 whether the game's window has the player's attention, 0 under the notifications.
+bots_focus: go 38, 1f
+1: b a_117ded0
+ // In place of "mov w8, #2" (0x119ee08), the value that says the list of profiles is made: first ours.
+bots_profiles: stp x29, x30, [sp, #-16]!
+ bl 2f
+ mov w8, #2
+ ldp x29, x30, [sp], #16
+ ret
+2: go 39, 1f
+1: ret
+ // In place of calls to 0x118d64c, which makes the items of a page of the Guide; the second where one of them is chosen.
+bots_items: go 40, 1f
+1: b a_118d64c
+bots_chosen: go 41, 1f
+1: b a_118d64c
+ // In place of four calls of 0xaa0b28 as rumble is given out: which controller has it, by the player on this device (w0).
+bots_whose: go 44, 1f
+1: b a_aa0b28
+ // In place of the call of 0xa38178 (0xa37bf4) by which the main menu says Resume or Start Solo Game: whether anybody has one.
+bots_solo: go 45, 1f
+1: b a_a38178
+ // Profiles in the Guide (0x119b2d0): the page with all four players first, on the one who asked, and from there to a player's own.
+ // x20 the pane, w21 which, x19 what the Guide does after.
+bots_four: mov w8, #-1
+ str w8, [x20, #0x3b0]
+ mov w0, w21
+ mov w1, #1
+ mov w2, wzr
+ mov x3, x19
+ bl a_1182c2c
+ ldr w8, [x20, #0x64]
+ mov w9, #12
+ umull x8, w8, w9
+ str w21, [x20, x8]
+ b a_119b7a8

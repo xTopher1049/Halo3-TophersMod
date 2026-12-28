@@ -8,16 +8,17 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.util.Log;
 
-/** What this version brought: once in the main menu after an update, and whenever Y is pressed in the game's Settings. */
+/** What this version brought: once in the main menu after an update, and whenever X is pressed in the game's Settings. */
 final class News {
     private static final String[] WHAT = {
-        "CUSTOM 1 and CUSTOM 2: make your own button layouts, with separate buttons on foot and in vehicles. They are under Game Controls, Button Layout.",
-        "An action can have two buttons, and back buttons work if your controller sends them.",
-        "Less delay between your controller and the screen while the game runs below its frame rate limit.",
-        "16 guns have a rumble of their own.",
-        "While you aim down the sights, aim assist and the red reticle reach 30% farther, as your bullets do.",
-        "Going back to the menus from a campaign level no longer fades slowly to black.",
-        "LB and RB switch tabs in the Start menu.",
+        "The Guide, without an Xbox button: press Y in the main menu, in a lobby, or in the menu during a game, for profiles, friends, lobby codes and SlopBox Live.",
+        "Profiles in the Guide opens on all four players, so you can see which controller is which player, and choose a profile for each.",
+        "Change Name, in the Guide under Profiles: the name other players see. Your saves and progress stay as they are.",
+        "The game starts with the profile you used last, not always with Player 1.",
+        "Pulling down the notifications in a multiplayer game no longer freezes it for everyone.",
+        "Split screen: aiming down sights and sprinting change only the view of the player who does it, and Player 2 has the Realistic flashlight too.",
+        "Start and Resume Solo Game are for whoever presses A, even with other profiles signed in. For co-op, go to Campaign.",
+        "Rumble for each player's own controller, over Bluetooth too where Android has it for that controller. While Player 1 plays on such a controller, the device itself stays still.",
     };
     private static AlertDialog open;
     private static volatile boolean waiting; // it is still to come by itself, or is on the screen
@@ -25,7 +26,7 @@ final class News {
     static String text() {
         StringBuilder all = new StringBuilder();
         for (String s : WHAT) all.append("\u2022 ").append(s).append("\n\n");
-        return all.append("To see this again, press Y in Settings.").toString();
+        return all.append("To see this again, press X in Settings.").toString();
     }
     /** Whether to show it unasked: this version was not here before, and an earlier one was. */
     static boolean due(String version, String seen, long installed, long updated) { return !version.equals(seen) && (seen != null || updated != installed); }

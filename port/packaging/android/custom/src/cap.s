@@ -415,3 +415,34 @@ hook_felt:
  ldr d1, [sp, #24]
  ldp x29, x30, [sp], #48
  ret
+ // In place of `ldr s1, [x8, #0x464]` (0x826264), how wide the first person camera sees: w22 the character it looks out of; x0 is an
+ // argument of the call that follows, and s0 is what this goes with.
+.globl hook_eyes
+.hidden hook_eyes
+hook_eyes:
+ stp x29, x30, [sp, #-32]!
+ mov x29, sp
+ str x0, [sp, #16]
+ str s0, [sp, #24]
+ mov w0, w22
+ bl eyes
+ fmov s1, s0
+ ldr x0, [sp, #16]
+ ldr s0, [sp, #24]
+ ldp x29, x30, [sp], #32
+ ret
+ // In place of `fmul s0, s0, s1` (0xd69fa0), the gun's part of the view: x19 the gun's camera, s0 the view, s1 the part. A call
+ // follows, whose argument is set in between.
+.globl hook_held
+.hidden hook_held
+hook_held:
+ stp x29, x30, [sp, #-32]!
+ mov x29, sp
+ str s0, [sp, #16]
+ mov x0, x19
+ fmov s0, s1
+ bl held
+ ldr s1, [sp, #16]
+ fmul s0, s0, s1
+ ldp x29, x30, [sp], #32
+ ret

@@ -7,7 +7,7 @@
  ldr x16, [x16, #(8*\n)]
  br x16
 .endm
-.globl more_rumble, more_settle, more_pose, more_reticle, more_shot, more_spread, more_born, more_range, more_cone, more_choice, more_center, more_dress, more_unlock
+.globl more_rumble, more_settle, more_pose, more_reticle, more_shot, more_spread, more_born, more_range, more_cone, more_choice, more_center, more_dress, more_unlock, more_eyes, more_held
  // In place of the call to 0x116ac30 (0x11a271c): (player, strong motor, weak motor), which only says whether there is a controller.
 more_rumble: go 19, 1f
 1: b rumble_plain
@@ -78,3 +78,11 @@ more_dress: strh wzr, [x19, #0x3c]
 more_unlock: go 20, unlock_plain
 unlock_plain: stp x30, x19, [sp, #-0x10]!
  b unlock_back
+ // In place of `ldr s1, [x8, #0x464]` (0x826264), how wide the first person camera sees.
+more_eyes: go 42, 1f
+1: ldr s1, [x8, #0x464]
+ ret
+ // In place of `fmul s0, s0, s1` (0xd69fa0), the part of it that the gun is drawn with.
+more_held: go 43, 1f
+1: fmul s0, s0, s1
+ ret

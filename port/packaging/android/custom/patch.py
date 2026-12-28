@@ -4,7 +4,7 @@ import os,sys,struct,zipfile,zlib,hashlib
 src,dst=sys.argv[1:3]; stick,hooks,dex,dex2,helper,more=[open(x,'rb').read() for x in sys.argv[3:9]]; bots=open(sys.argv[10],'rb').read(); BOTS={n:int(a,16) for a,n in (l.split() for l in open(sys.argv[11]))}; MORE={n:int(a,16) for a,n in (l.split() for l in open(sys.argv[9]))}
 OLD='io.github.summers_aaron.halo3'; NEW='io.github.xtopher1049.halo3'
 PAD=0x1362460
-MOD='11' # the mod's own number, after the game's: raise it for each release, and name the release's tag the same (v0.13.5.1)
+MOD='12' # the mod's own number, after the game's: raise it for each release, and name the release's tag the same (v0.13.5.1)
 REPO='xTopher1049/Halo3-TophersMod' # where the launcher looks for updates
 def patch_so(b):
     assert hashlib.sha256(b).hexdigest()=='217b305c150333c8f3b1768d1907a8388472a10cb37da8285bed86a767beb9a8','this patch only fits the 0.13.5 build'
@@ -62,6 +62,16 @@ def patch_so(b):
     for va,old,name in ((0xf9674c,0x8b080123,'name'),(0xf969f8,0xb9400aa8,'next'),(0xfb3650,0xbd01c3e0,'sway'),(0xf8f0e8,0x52800048,'first'),
                         (0xf96a88,0xb9000ea8,'team'),(0xf913d0,0xb841c2f6,'keep'),(0x10cb9e0,0x97ffff93,'rate'),(0x1083010,0xbd0ecf60,'gpu'),(0x1102d98,0xf90b927f,'due'),(0xb0f0c4,0x710f9c1f,'ready'),(0x940918,0xfd404001,'felt'),(0x88e06c,0x97fffdcb,'help'),(0x88ebfc,0x97fffae7,'help')): # and the teams they can be on
         assert w(va)==old,(hex(va),hex(w(va))); put(va,0x94000000|((BOTS['bots_'+name]-va)>>2&0x3ffffff))
+    jump=lambda va,to: 0x94000000|((to-va)>>2&0x3ffffff)
+    assert w(0x119ee08)==0x52800048; put(0x119ee08,jump(0x119ee08,BOTS['bots_profiles'])) # the names of the profiles, once they are read
+    for va in (0x1182d3c,0x118533c,0x11864ac,0x1187284,0x1187730,0x119ad10,0x119be68,0x119bf98,0x119c2bc): # the Guide's items
+        assert w(va)==jump(va,0x118d64c),hex(va); put(va,jump(va,BOTS['bots_chosen' if va==0x119ad10 else 'bots_items']))
+    for va in (0x940f00,0x940f6c,0x940fc8,0x94102c): # rumble goes to the controller that the player is on
+        assert w(va)==jump(va,0xaa0b28),hex(va); put(va,jump(va,BOTS['bots_whose']))
+    assert w(0xa37bf4)==jump(0xa37bf4,0xa38178); put(0xa37bf4,jump(0xa37bf4,BOTS['bots_solo'])) # a solo game to go on with, however many are signed in
+    assert w(0xa37f80)==0x7100051f; put(0xa37f80,0x7100111f) # and Start Solo Game not grey with more than one of them
+    assert w(0x119b2d0)==0xb903b295; put(0x119b2d0,0x14000000|((BOTS['bots_four']-0x119b2d0)>>2&0x3ffffff)) # Profiles in the Guide: all four players
+    assert w(0x1169c44)==0x14000000|((0x117ded0-0x1169c44)>>2); put(0x1169c44,0x14000000|((BOTS['bots_focus']-0x1169c44)>>2&0x3ffffff)) # another window on top of the game's
     assert w(0xa2e16c)==0x528000a0 and w(0xa2e180)==0x528000c8; put(0xa2e16c,0x52800100); put(0xa2e180,0x52800128) # eight levels for all bots, and for one also the default
     # waits up to 100 ms were left out; now up to 20 (sound_delay leaves out the rest for anything but guns)
     assert w(0xe6b678)==0x7101969f; put(0xe6b678,0x7100569f)
@@ -82,6 +92,8 @@ def patch_so(b):
         assert w(adrp)&0x9f00001f==0x90000000|rn and w(ldr)&0xffc003ff==0xbd400000|rn<<5|rt
         put(adrp,0x90000000|(p&3)<<29|(p>>2&0x7ffff)<<5|rn); put(ldr,0xbd400000|(target&0xfff)//4<<10|rn<<5|rt)
     redirect(0x826258,0x826264,8,1,PAD+4)
+    for va,old,name in ((0x826264,w(0x826264),'eyes'),(0xd69fa0,0x1e210800,'held')): # each player's own, in split screen
+        assert w(va)==old,(hex(va),hex(w(va))); put(va,0x94000000|((MORE['more_'+name]-va)>>2&0x3ffffff))
     redirect(0x828480,0x82848c,9,9,PAD+8)
     # 3. our values, in the alignment gap between .data and .bss
     ph=64+56*4; t,f,off,va,_,fs,ms,al=struct.unpack_from('<IIQQQQQQ',b,ph)

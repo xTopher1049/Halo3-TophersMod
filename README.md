@@ -39,12 +39,14 @@ The setting is Gyro Aiming, under Game Controls. With it off, the other gyro set
 ### Rumble and vibration
 Halo sends out rumble as you play, but on Android it went nowhere. The mod passes it on.
 
-- **Controller:** rumble goes straight to your controller over USB, with no root and no extra apps, up to 200%. It works with USB controllers in Xbox mode, and was tested with the GameSir G8+ MFi. On that one, hold the 3-line and 3-dot buttons until the light turns green, then allow USB access.
+- **USB controllers:** rumble goes straight to your controller, with no root and no extra apps, up to 200%. It works with USB controllers in Xbox mode, and was tested with the GameSir G8+ MFi. On that one, hold the 3-line and 3-dot buttons until the light turns green, then allow USB access.
+- **Bluetooth controllers:** they rumble too, if Android supports it for that controller. Tested with an Xbox One controller on the AYN Odin 3.
+- **Split screen:** each player's own controller rumbles.
 - **Device:** your phone, tablet or handheld vibrates too. It needs a vibration motor.
 
 **Each gun feels different.** 16 guns have a rumble of their own: a Needler ticks, a Magnum snaps, a Shotgun thumps and a Rocket Launcher shakes. Turrets, vehicles, melee and hits you take feel as before.
 
-One setting under Game Controls, Vibration, picks Device, Controller, Both or Off. It is on Both by default. Each has its own strength below it, and you feel a short buzz when you change them. If one says Not Found, the mod can't find that controller or motor.
+One setting under Game Controls, Vibration, picks Device, Controller, Both or Off. It is on Both by default. Each has its own strength below it, and you feel a short buzz when you change them. On Both, the device stays still while Player 1 plays on a Bluetooth controller that rumbles. If one says Not Found, the mod can't find that controller or motor.
 
 ### Magnum
 - **Faster:** up to 5 shots a second, up from about 2. It still fires one bullet per trigger pull.
@@ -143,9 +145,17 @@ The effect starts at 15 m. The setting is called Enhanced Weapon Effects. You ca
 
 **Music, dialogue and footsteps** each have their own volume, 0 to 200%.
 
+### Profiles and the Guide
+The port has its own version of the Xbox Guide, but it needed a button most Android devices don't have. Now **Y opens it**: in the main menu, in lobbies, and in the Start menu while you play. It has your profiles, friends, lobby codes and SlopBox Live.
+
+- **Change Name:** in the Guide, open Profiles, pick a player and choose Change Name. It is the name other players see, and your saves and progress stay as they are. The first time you are in a multiplayer lobby, the game asks for it.
+- **Four player spots:** Profiles shows all four players, so you can see who is signed in where and choose a profile for each.
+- **Last profile:** the game starts with the profile you used last.
+
 ### Menus and launcher
 - LB and RB switch tabs in the Start menu, in the main menu and while you play.
-- What's New shows what changed, once after each update. Press Y in Settings to see it again.
+- What's New shows what changed, once after each update. Press X in Settings to see it again.
+- Start and Resume Solo Game are only for the player who presses A, even with other profiles signed in. Co-op starts from Campaign.
 - Leaving a campaign level fades to black and back in under half a second, down from about four.
 - Exit Game in the main menu, and "Really exit?" on B or Back.
 - Yes is highlighted first for End Game and Save and Quit.
@@ -156,6 +166,9 @@ The effect starts at 15 m. The setting is called Enhanced Weapon Effects. You ca
 
 ### Playing together
 Everyone should run this same version and use the same Aim Style.
+
+- **Split screen:** aiming down sights, sprint, rumble and the realistic flashlight work for each player on their own.
+- **Notifications:** pulling them down in a multiplayer game no longer freezes it for everyone.
 
 ## Support
 
